@@ -62,6 +62,7 @@
   X(EndCommandBuffer)            \
   X(CmdPipelineBarrier)          \
   X(CmdCopyBufferToImage)        \
+  X(CmdCopyImage)                \
   X(CmdBeginRenderPass)          \
   X(CmdEndRenderPass)            \
   X(CmdBindPipeline)             \
