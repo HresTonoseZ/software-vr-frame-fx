@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Кино",
+  "description": "Кинематографичный teal-orange: холодные тени, тёплые света, приглушённая насыщенность. Для VR-видео и сюжетных игр.",
+  "sharpen": { "strength": 0.15, "center_weight": 0.5, "anti_halo": 0.5 },
+  "levels": { "black": 0.02, "white": 0.98, "gamma": 0.97 },
+  "color": { "exposure": 0, "contrast": 0.18, "saturation": -0.12, "vibrance": 0.05, "temperature": 0.04, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [-0.01, 0.005, 0.02], "gamma": [1, 1, 1.01], "gain": [1.04, 1.0, 0.95] },
+  "deband": { "strength": 0.3, "dither": 0.6 },
+  "lut": null
+}

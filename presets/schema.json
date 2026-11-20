@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "framefx-preset",
+  "title": "FrameFX preset",
+  "description": "Пресет постобработки FrameFX. Все значения нормализованы; нейтральное значение указано в description каждого поля. UI переводит их в проценты/0..255.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "sharpen", "levels", "color", "tone", "deband"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "sharpen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strength", "center_weight", "anti_halo"],
+      "properties": {
+        "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "Сила CAS по яркости. 0 = выкл (проход пропускается)." },
+        "center_weight": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 = по всему кадру, 1 = только центр линзы (края пропускаются, дешевле)." },
+        "anti_halo": { "type": "number", "minimum": 0, "maximum": 1, "description": "Подавление ореолов вокруг контрастных краёв." }
+      }
+    },
+    "levels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["black", "white", "gamma"],
+      "properties": {
+        "black": { "type": "number", "minimum": 0, "maximum": 0.2, "description": "Точка чёрного (доля). Нейтрально 0." },
+        "white": { "type": "number", "minimum": 0.8, "maximum": 1, "description": "Точка белого (доля). Нейтрально 1." },
+        "gamma": { "type": "number", "minimum": 0.5, "maximum": 2, "description": "Гамма средних тонов. Нейтрально 1; >1 = светлее." }
+      }
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exposure", "contrast", "saturation", "vibrance", "temperature", "tint", "blue_filter"],
+      "properties": {
+        "exposure": { "type": "number", "minimum": -2, "maximum": 2, "description": "Экспозиция в EV. Нейтрально 0." },
+        "contrast": { "type": "number", "minimum": -1, "maximum": 1, "description": "Контраст вокруг серого 18%. Нейтрально 0." },
+        "saturation": { "type": "number", "minimum": -1, "maximum": 1, "description": "Насыщенность. -1 = ч/б. Нейтрально 0." },
+        "vibrance": { "type": "number", "minimum": -1, "maximum": 1, "description": "Насыщенность слабонасыщенных цветов (кожа не пережигается). Нейтрально 0." },
+        "temperature": { "type": "number", "minimum": -1, "maximum": 1, "description": "<0 холоднее, >0 теплее. Нейтрально 0." },
+        "tint": { "type": "number", "minimum": -1, "maximum": 1, "description": "<0 зеленее, >0 пурпурнее. Нейтрально 0." },
+        "blue_filter": { "type": "number", "minimum": 0, "maximum": 1, "description": "Фильтр синего света. Нейтрально 0." }
+      }
+    },
+    "tone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lift", "gamma", "gain"],
+      "description": "Lift/Gamma/Gain по каналам [R, G, B].",
+      "properties": {
+        "lift": { "$ref": "#/$defs/rgb_offset", "description": "Сдвиг теней. Нейтрально [0,0,0]." },
+        "gamma": { "$ref": "#/$defs/rgb_mul", "description": "Средние тона. Нейтрально [1,1,1]." },
+        "gain": { "$ref": "#/$defs/rgb_mul", "description": "Света. Нейтрально [1,1,1]." }
+      }
+    },
+    "deband": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strength", "dither"],
+      "properties": {
+        "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "Дебандинг градиентов. 0 = выкл (проход пропускается)." },
+        "dither": { "type": "number", "minimum": 0, "maximum": 1, "description": "Дизеринг на выходе против полос после грейдинга." }
+      }
+    },
+    "shaders": {
+      "type": "array",
+      "description": "Свои шейдеры (docs/custom-shaders.md) в порядке выполнения. Если ключа нет, пресет не трогает текущие свои шейдеры.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file"],
+        "properties": {
+          "file": { "type": "string", "pattern": "^[^/]+\\.glsl$", "description": "Файл в ~/.config/framefx/shaders/." },
+          "enabled": { "type": "boolean" },
+          "params": {
+            "type": "object",
+            "description": "Значения параметров по их именам из @param.",
+            "additionalProperties": { "type": "number" }
+          }
+        }
+      }
+    },
+    "lut": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "mix"],
+      "properties": {
+        "file": { "type": "string", "pattern": "\\.cube$", "description": "Путь к .cube относительно ~/.config/framefx/luts/." },
+        "mix": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  },
+  "$defs": {
+    "rgb_offset": { "type": "array", "items": { "type": "number", "minimum": -0.25, "maximum": 0.25 }, "minItems": 3, "maxItems": 3 },
+    "rgb_mul": { "type": "array", "items": { "type": "number", "minimum": 0.5, "maximum": 2 }, "minItems": 3, "maxItems": 3 }
+  }
+}

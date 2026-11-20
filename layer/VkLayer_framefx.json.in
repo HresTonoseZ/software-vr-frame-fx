@@ -1,0 +1,17 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_FRAMEFX_post_process",
+    "type": "GLOBAL",
+    "library_path": "@FRAMEFX_LAYER_LIBRARY@",
+    "api_version": "1.3.280",
+    "implementation_version": "1",
+    "description": "FrameFX: post-processing of the final SteamVR compositor image",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+    },
+    "disable_environment": {
+      "FRAMEFX_DISABLE": "1"
+    }
+  }
+}

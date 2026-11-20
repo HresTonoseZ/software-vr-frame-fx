@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Вечер / комфорт",
+  "description": "Для долгих сессий вечером: теплее, меньше синего, чуть темнее, без резкости.",
+  "sharpen": { "strength": 0, "center_weight": 0, "anti_halo": 0 },
+  "levels": { "black": 0, "white": 0.92, "gamma": 1 },
+  "color": { "exposure": -0.25, "contrast": -0.05, "saturation": -0.05, "vibrance": 0, "temperature": 0.3, "tint": 0, "blue_filter": 0.4 },
+  "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1, 0.98, 0.9] },
+  "deband": { "strength": 0.1, "dither": 0.4 },
+  "lut": null
+}

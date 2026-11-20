@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Тёмные сцены",
+  "description": "Вытягивает детали из теней в тёмных играх (хорроры, космос), не трогая света. Дебандинг сильнее: поднятые тени выдают полосы.",
+  "sharpen": { "strength": 0.2, "center_weight": 0.5, "anti_halo": 0.5 },
+  "levels": { "black": 0, "white": 1, "gamma": 1.2 },
+  "color": { "exposure": 0.15, "contrast": -0.05, "saturation": 0, "vibrance": 0.05, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0.025, 0.025, 0.025], "gamma": [1.05, 1.05, 1.05], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.5, "dither": 0.7 },
+  "lut": null
+}

@@ -1,0 +1,29 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  aarch64:
+    # Native arm64 runner (free for public repositories). For a private repo
+    # without arm runners, set the repository variable FRAMEFX_ARM_RUNNER, or
+    # build locally with packaging/build.ps1 (Docker).
+    runs-on: ${{ vars.FRAMEFX_ARM_RUNNER || 'ubuntu-24.04-arm' }}
+    container: debian:bookworm  # glibc 2.36 for compatibility with SteamOS
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git ca-certificates xz-utils python3 \
+            glslang-tools libegl-dev libgles-dev
+      - uses: actions/checkout@v4
+      - name: Build, test, package
+        run: bash packaging/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: framefx-aarch64
+          path: dist/framefx-aarch64.tar.gz
+          if-no-files-found: error

@@ -1,0 +1,21 @@
+{
+  "source": "builtin",
+  "applications": [
+    {
+      "app_key": "framefx.overlay",
+      "launch_type": "binary",
+      "binary_path_linux": "framefx-overlay",
+      "is_dashboard_overlay": true,
+      "strings": {
+        "en_us": {
+          "name": "FrameFX",
+          "description": "Post-processing of the final headset image: sharpening, levels, colour"
+        },
+        "russian": {
+          "name": "FrameFX",
+          "description": "Постобработка итоговой картинки в шлеме: резкость, уровни, цвет"
+        }
+      }
+    }
+  ]
+}
