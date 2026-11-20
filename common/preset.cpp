@@ -16,32 +16,42 @@ namespace framefx {
 
 using nlohmann::json;
 
-static float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
+static float clampr(float v, const Range& r) { return std::min(r.hi, std::max(r.lo, v)); }
 
 void clamp_preset(Preset& p) {
-  p.sharpen.strength = clampf(p.sharpen.strength, 0, 1);
-  p.sharpen.center_weight = clampf(p.sharpen.center_weight, 0, 1);
-  p.sharpen.anti_halo = clampf(p.sharpen.anti_halo, 0, 1);
-  p.levels.black = clampf(p.levels.black, 0, 0.2f);
-  p.levels.white = clampf(p.levels.white, 0.8f, 1);
-  p.levels.gamma = clampf(p.levels.gamma, 0.5f, 2);
-  p.color.exposure = clampf(p.color.exposure, -2, 2);
-  p.color.contrast = clampf(p.color.contrast, -1, 1);
-  p.color.saturation = clampf(p.color.saturation, -1, 1);
-  p.color.vibrance = clampf(p.color.vibrance, -1, 1);
-  p.color.temperature = clampf(p.color.temperature, -1, 1);
-  p.color.tint = clampf(p.color.tint, -1, 1);
-  p.color.blue_filter = clampf(p.color.blue_filter, 0, 1);
+  using namespace ranges;
+  p.sharpen.strength = clampr(p.sharpen.strength, kSharpen);
+  p.sharpen.center_weight = clampr(p.sharpen.center_weight, kCenterWeight);
+  p.sharpen.anti_halo = clampr(p.sharpen.anti_halo, kAntiHalo);
+  p.levels.black = clampr(p.levels.black, kBlack);
+  p.levels.white = clampr(p.levels.white, kWhite);
+  p.levels.gamma = clampr(p.levels.gamma, kGamma);
+  p.color.exposure = clampr(p.color.exposure, kExposure);
+  p.color.contrast = clampr(p.color.contrast, kContrast);
+  p.color.saturation = clampr(p.color.saturation, kSaturation);
+  p.color.vibrance = clampr(p.color.vibrance, kVibrance);
+  p.color.temperature = clampr(p.color.temperature, kTemperature);
+  p.color.tint = clampr(p.color.tint, kTint);
+  p.color.blue_filter = clampr(p.color.blue_filter, kBlueFilter);
   for (int i = 0; i < 3; ++i) {
-    p.tone.lift[i] = clampf(p.tone.lift[i], -0.25f, 0.25f);
-    p.tone.gamma[i] = clampf(p.tone.gamma[i], 0.5f, 2);
-    p.tone.gain[i] = clampf(p.tone.gain[i], 0.5f, 2);
+    p.tone.lift[i] = clampr(p.tone.lift[i], kLift);
+    p.tone.gamma[i] = clampr(p.tone.gamma[i], kToneGamma);
+    p.tone.gain[i] = clampr(p.tone.gain[i], kGain);
   }
-  p.deband.strength = clampf(p.deband.strength, 0, 1);
-  p.deband.dither = clampf(p.deband.dither, 0, 1);
-  if (p.lut) p.lut->mix = clampf(p.lut->mix, 0, 1);
+  p.deband.strength = clampr(p.deband.strength, kDeband);
+  p.deband.dither = clampr(p.deband.dither, kDither);
 }
 
+bool same_settings(const Preset& a, const Preset& b) {
+  return a.sharpen.strength == b.sharpen.strength && a.sharpen.center_weight == b.sharpen.center_weight &&
+         a.sharpen.anti_halo == b.sharpen.anti_halo && a.levels.black == b.levels.black &&
+         a.levels.white == b.levels.white && a.levels.gamma == b.levels.gamma &&
+         a.color.exposure == b.color.exposure && a.color.contrast == b.color.contrast &&
+         a.color.saturation == b.color.saturation && a.color.vibrance == b.color.vibrance &&
+         a.color.temperature == b.color.temperature && a.color.tint == b.color.tint &&
+         a.color.blue_filter == b.color.blue_filter && a.tone.lift == b.tone.lift && a.tone.gamma == b.tone.gamma &&
+         a.tone.gain == b.tone.gain && a.deband.strength == b.deband.strength && a.deband.dither == b.deband.dither;
+}
 template <typename T>
 static void jget(const json& j, const char* key, T& v) {
   auto it = j.find(key);
@@ -85,12 +95,7 @@ static void from_json_obj(const json& j, Preset& p) {
     jget(*it, "strength", p.deband.strength);
     jget(*it, "dither", p.deband.dither);
   }
-  if (auto it = j.find("lut"); it != j.end() && it->is_object()) {
-    LutRef r;
-    jget(*it, "file", r.file);
-    jget(*it, "mix", r.mix);
-    if (!r.file.empty()) p.lut = r;
-  }
+
   clamp_preset(p);
 }
 
@@ -109,10 +114,7 @@ static json to_json_obj(const Preset& p) {
                 {"blue_filter", p.color.blue_filter}};
   j["tone"] = {{"lift", p.tone.lift}, {"gamma", p.tone.gamma}, {"gain", p.tone.gain}};
   j["deband"] = {{"strength", p.deband.strength}, {"dither", p.deband.dither}};
-  if (p.lut)
-    j["lut"] = {{"file", p.lut->file}, {"mix", p.lut->mix}};
-  else
-    j["lut"] = nullptr;
+
   return j;
 }
 
@@ -206,7 +208,6 @@ static std::string xdg(const char* var, const char* fallback_rel) {
 // is a single rm -rf plus the layer manifest and the SteamVR registration.
 std::string config_dir() { return data_dir() + "/user"; }
 std::string user_presets_dir() { return config_dir() + "/presets"; }
-std::string luts_dir() { return config_dir() + "/luts"; }
 std::string state_file() { return config_dir() + "/current.json"; }
 std::string kill_switch_file() { return config_dir() + "/disable"; }
 std::string log_dir() { return data_dir() + "/logs"; }

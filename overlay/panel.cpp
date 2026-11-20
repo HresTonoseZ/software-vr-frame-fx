@@ -9,49 +9,38 @@
 #include <unistd.h>
 
 namespace fxp = framefx;
+namespace rng = framefx::ranges;
 
 namespace {
 
-// SteamOS palette.
-const ImU32 kBg = IM_COL32(27, 31, 38, 250);
-const ImU32 kSide = IM_COL32(17, 20, 25, 255);
-const ImU32 kCard = IM_COL32(37, 42, 51, 255);
-const ImU32 kCardHover = IM_COL32(47, 53, 64, 255);
-const ImU32 kTrack = IM_COL32(61, 68, 80, 255);
+// Steam Frame palette: near-black surfaces, Steam blue accent.
+const ImU32 kBg = IM_COL32(14, 16, 20, 252);
+const ImU32 kSide = IM_COL32(8, 9, 12, 255);
+const ImU32 kCard = IM_COL32(26, 29, 35, 255);
+const ImU32 kCardHover = IM_COL32(36, 40, 48, 255);
+const ImU32 kButton = IM_COL32(44, 48, 57, 255);
+const ImU32 kButtonHover = IM_COL32(58, 63, 74, 255);
+const ImU32 kTrack = IM_COL32(48, 52, 61, 255);
 const ImU32 kAccent = IM_COL32(26, 159, 255, 255);
+const ImU32 kAccentHover = IM_COL32(64, 176, 255, 255);
 const ImU32 kAccentSoft = IM_COL32(26, 159, 255, 45);
-const ImU32 kText = IM_COL32(220, 222, 223, 255);
-const ImU32 kDim = IM_COL32(139, 146, 154, 255);
-const ImU32 kLine = IM_COL32(255, 255, 255, 16);
+const ImU32 kDanger = IM_COL32(200, 60, 55, 255);
+const ImU32 kText = IM_COL32(222, 224, 226, 255);
+const ImU32 kDim = IM_COL32(128, 135, 145, 255);
+const ImU32 kLine = IM_COL32(255, 255, 255, 12);
 const ImU32 kGreen = IM_COL32(89, 191, 64, 255);
 const ImU32 kWarn = IM_COL32(229, 161, 75, 255);
-const ImU32 kError = IM_COL32(232, 99, 88, 255);
 const ImU32 kRed = IM_COL32(232, 88, 88, 255);
 const ImU32 kGreenCh = IM_COL32(96, 200, 96, 255);
 const ImU32 kBlueCh = IM_COL32(80, 140, 255, 255);
+const ImU32 kMagenta = IM_COL32(200, 110, 220, 255);
 
 const float kControlW = 600.0f;  // width of the control column in a row
 const float kSidebarW = 380.0f;
 
 const char* const kPages[] = {"Home", "Sharpness and detail", "Colour", "Levels and tones"};
 
-std::vector<std::string> list_files(const std::string& dir, const char* ext) {
-  std::vector<std::string> out;
-  DIR* d = opendir(dir.c_str());
-  if (!d) return out;
-  const size_t elen = std::strlen(ext);
-  while (dirent* e = readdir(d)) {
-    std::string n = e->d_name;
-    if (n.size() > elen && n.compare(n.size() - elen, elen, ext) == 0 && n != "schema.json") out.push_back(n);
-  }
-  closedir(d);
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-ImVec2 text_size(ImFont* f, const char* s, float wrap = 0.0f) {
-  return f->CalcTextSizeA(f->FontSize, FLT_MAX, wrap, s);
-}
+ImVec2 text_size(ImFont* f, const char* s, float wrap = 0.0f) { return f->CalcTextSizeA(f->FontSize, FLT_MAX, wrap, s); }
 
 void draw_text(ImDrawList* dl, ImFont* f, ImVec2 p, ImU32 c, const char* s, float wrap = 0.0f) {
   dl->AddText(f, f->FontSize, p, c, s, nullptr, wrap);
@@ -63,8 +52,8 @@ void advance_to(float x, float y) {
   ImGui::Dummy(ImVec2(1.0f, 0.0f));
 }
 
-// Word-wraps `s` to `wrap` pixels and keeps at most `max_lines`, ending with "..."
-// when something was cut (whole lines only, never half a line).
+// Word-wraps `s` to `wrap` pixels, keeping at most `max_lines` whole lines and
+// ending with "..." when something was cut.
 std::string fit_lines(ImFont* f, const std::string& s, float wrap, int max_lines) {
   const char* const b = s.c_str();
   const char* const e = b + s.size();
@@ -75,8 +64,7 @@ std::string fit_lines(ImFont* f, const std::string& s, float wrap, int max_lines
     if (br <= cur) br = cur + 1;
     if (last && br < e) {
       std::string out(b, br);
-      while (!out.empty() && (out.back() == ' ' || out.back() == ',' || out.back() == '.' || out.back() == ':'))
-        out.pop_back();
+      while (!out.empty() && std::strchr(" ,.:", out.back())) out.pop_back();
       return out + "...";
     }
     cur = br;
@@ -92,77 +80,151 @@ float row_height(ImFont* regular, ImFont* small, const char* desc, float wrap) {
   return std::max(100.0f, 16.0f + regular->FontSize + 6.0f + dh + 20.0f);
 }
 
+std::vector<std::string> list_json(const std::string& dir) {
+  std::vector<std::string> out;
+  if (DIR* d = opendir(dir.c_str())) {
+    while (dirent* e = readdir(d)) {
+      const std::string n = e->d_name;
+      if (n.size() > 5 && n.compare(n.size() - 5, 5, ".json") == 0 && n != "schema.json") out.push_back(n);
+    }
+    closedir(d);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::string trim(const std::string& s) {
+  const size_t a = s.find_first_not_of(" \t\r\n");
+  if (a == std::string::npos) return "";
+  return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+
 }  // namespace
 
 int Panel::page_count() { return int(sizeof(kPages) / sizeof(kPages[0])); }
 
 Panel::Panel(fxp::Shm* shm, const UiFonts& fonts) : shm_(shm), fonts_(fonts) {
   state_ = fxp::load_state_or_default();
-  reload_lists();
-  for (size_t i = 0; i < presets_.size(); ++i)
-    if (presets_[i].path == state_.preset_file) preset_idx_ = int(i);
+  loaded_ = state_.preset;
+  std::string text;
+  fxp::Preset p;
+  if (!state_.preset_file.empty() && fxp::read_text_file(state_.preset_file, text) &&
+      fxp::preset_from_json(text, p, nullptr))
+    loaded_ = p;
+  else
+    state_.preset_file.clear();  // the file is gone: nothing to compare against
+  reload_presets();
 }
 
-// ------------------------------------------------------------------ data --
+// ---------------------------------------------------------------- presets --
 
-void Panel::reload_lists() {
+void Panel::reload_presets() {
   presets_.clear();
-  const std::string builtin = fxp::data_dir() + "/presets";
-  const std::string user = fxp::user_presets_dir();
+  const std::string dirs[2] = {fxp::data_dir() + "/presets", fxp::user_presets_dir()};
   for (int pass = 0; pass < 2; ++pass) {
-    const std::string& dir = pass == 0 ? builtin : user;
-    std::vector<std::string> files = list_files(dir, ".json");
-    std::stable_partition(files.begin(), files.end(), [](const std::string& f) { return f == "neutral.json"; });
+    std::vector<std::string> files = list_json(dirs[pass]);
+    if (pass == 0)  // Neutral first among the built-ins
+      std::stable_partition(files.begin(), files.end(), [](const std::string& f) { return f == "neutral.json"; });
     for (const std::string& f : files) {
       std::string text;
-      fxp::Preset p;
-      if (!fxp::read_text_file(dir + "/" + f, text) || !fxp::preset_from_json(text, p, nullptr)) continue;
-      presets_.push_back({p.name, p.description, dir + "/" + f, pass == 1});
+      PresetEntry e;
+      e.path = dirs[pass] + "/" + f;
+      e.user = pass == 1;
+      if (fxp::read_text_file(e.path, text) && fxp::preset_from_json(text, e.preset, nullptr))
+        presets_.push_back(std::move(e));
     }
   }
-  luts_ = list_files(fxp::luts_dir(), ".cube");
 }
 
 void Panel::load_preset(const PresetEntry& e) {
-  std::string text, err;
-  fxp::Preset p;
-  if (!fxp::read_text_file(e.path, text) || !fxp::preset_from_json(text, p, &err)) {
-    toast_ = "Could not load the preset: " + err;
-    toast_until_s_ = now_s_ + 4;
-    return;
-  }
-  state_.preset = p;
+  state_.preset = e.preset;
   state_.preset_file = e.path;
+  loaded_ = e.preset;
+  confirm_delete_until_s_ = 0;
   colour_dirty_ = params_dirty_ = save_pending_ = true;
   last_change_s_ = now_s_;
 }
 
-void Panel::save_user_preset() {
+bool Panel::current_is_user() const {
+  const std::string dir = fxp::user_presets_dir() + "/";
+  return state_.preset_file.compare(0, dir.size(), dir) == 0;
+}
+
+bool Panel::modified() const { return !state_.preset_file.empty() && !fxp::same_settings(state_.preset, loaded_); }
+
+void Panel::ask_name(Pending what, const std::string& initial) {
+  pending_ = what;
+  const char* prompt = what == Pending::Rename ? "New preset name" : "Preset name";
+  if (!text_request_ || !text_request_(prompt, initial)) {
+    pending_ = Pending::None;
+    if (what == Pending::SaveNew) save_new("");  // no keyboard: use a default name
+    else toast("No keyboard available for renaming");
+  }
+}
+
+void Panel::on_text_entered(const std::string& raw) {
+  const Pending what = pending_;
+  pending_ = Pending::None;
+  std::string name = trim(raw);
+  if (name.size() > 40) name.resize(40);
+  if (what == Pending::SaveNew) save_new(name);
+  else if (what == Pending::Rename && !name.empty()) rename_current(name);
+}
+
+void Panel::save_new(const std::string& name) {
   const std::string dir = fxp::user_presets_dir();
-  if (!fxp::make_dirs(dir)) {
-    toast_ = "Could not create the presets folder";
-    toast_until_s_ = now_s_ + 4;
-    return;
-  }
-  for (int n = 1; n < 1000; ++n) {
-    const std::string path = dir + "/custom-" + std::to_string(n) + ".json";
-    if (access(path.c_str(), F_OK) == 0) continue;
-    fxp::Preset p = state_.preset;
-    p.name = "Custom " + std::to_string(n);
-    p.description = "Saved from the panel";
-    if (!fxp::write_text_file_atomic(path, fxp::preset_to_json(p))) break;
-    state_.preset.name = p.name;
-    state_.preset_file = path;
-    reload_lists();
-    for (size_t i = 0; i < presets_.size(); ++i)
-      if (presets_[i].path == path) preset_idx_ = int(i);
-    save_pending_ = true;
-    toast_ = "Saved: " + p.name;
-    toast_until_s_ = now_s_ + 3;
-    return;
-  }
-  toast_ = "Could not save the preset";
-  toast_until_s_ = now_s_ + 4;
+  if (!fxp::make_dirs(dir)) return toast("Could not create the presets folder");
+  int n = 1;
+  std::string path;
+  do path = dir + "/custom-" + std::to_string(n) + ".json";
+  while (access(path.c_str(), F_OK) == 0 && ++n < 10000);
+  fxp::Preset p = state_.preset;
+  p.name = name.empty() ? "Custom " + std::to_string(n) : name;
+  p.description = "My preset";
+  if (!fxp::write_text_file_atomic(path, fxp::preset_to_json(p))) return toast("Could not save the preset");
+  state_.preset = p;
+  state_.preset_file = path;
+  loaded_ = p;
+  save_pending_ = true;
+  reload_presets();
+  toast("Saved: " + p.name);
+}
+
+void Panel::save_changes() {
+  if (!current_is_user()) return;
+  fxp::Preset p = state_.preset;
+  p.name = loaded_.name;
+  p.description = loaded_.description;
+  if (!fxp::write_text_file_atomic(state_.preset_file, fxp::preset_to_json(p))) return toast("Could not save the preset");
+  state_.preset = p;
+  loaded_ = p;
+  save_pending_ = true;
+  reload_presets();
+  toast("Saved changes to " + p.name);
+}
+
+void Panel::rename_current(const std::string& name) {
+  if (!current_is_user()) return;
+  fxp::Preset p = loaded_;  // only the name changes, unsaved slider edits stay unsaved
+  p.name = name;
+  if (!fxp::write_text_file_atomic(state_.preset_file, fxp::preset_to_json(p))) return toast("Could not rename the preset");
+  loaded_.name = name;
+  state_.preset.name = name;
+  save_pending_ = true;
+  reload_presets();
+  toast("Renamed to " + name);
+}
+
+void Panel::delete_current() {
+  if (!current_is_user()) return;
+  const std::string name = loaded_.name;
+  if (std::remove(state_.preset_file.c_str()) != 0) return toast("Could not delete the preset");
+  state_.preset_file.clear();  // the settings stay on screen, just not tied to a preset
+  loaded_ = state_.preset;
+  confirm_delete_until_s_ = 0;
+  save_pending_ = true;
+  reload_presets();
+  toast("Deleted " + name);
 }
 
 void Panel::mark_colour() {
@@ -175,15 +237,19 @@ void Panel::mark_params() {
   last_change_s_ = now_s_;
 }
 
+void Panel::toast(const std::string& text, double seconds) {
+  toast_ = text;
+  toast_until_s_ = now_s_ + seconds;
+}
+
 std::string Panel::status_line(bool* ok) const {
   *ok = false;
   fxp::Stats st;
   if (!shm_ || !fxp::seq_read(shm_->stats, st) || st.status == fxp::kLayerNotSeen)
     return "Layer not started yet. Restart SteamVR.";
-  const double age_s = double(fxp::monotonic_ns() - st.update_ns) / 1e9;
   if (st.status == fxp::kLayerPassthrough) return "Layer off (kill switch or crash guard)";
   if (st.status == fxp::kLayerError) return "Layer error, see logs/layer.log";
-  if (age_s > 1.5) return "The compositor is not presenting frames";
+  if (double(fxp::monotonic_ns() - st.update_ns) / 1e9 > 1.5) return "The compositor is not presenting frames";
   *ok = true;
   char buf[160];
   std::snprintf(buf, sizeof(buf), "Running · %.2f ms GPU%s", st.gpu_ms,
@@ -193,18 +259,17 @@ std::string Panel::status_line(bool* ok) const {
 
 // --------------------------------------------------------------- widgets --
 
-bool Panel::toggle_switch(ImVec2 right_centre, bool on) {
+void Panel::toggle_switch(ImVec2 right_centre, bool on) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float w = 76, h = 40;
   const ImVec2 a(right_centre.x - w, right_centre.y - h * 0.5f);
   dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), on ? kAccent : kTrack, h * 0.5f);
   const float kx = on ? a.x + w - h * 0.5f : a.x + h * 0.5f;
   dl->AddCircleFilled(ImVec2(kx, right_centre.y), h * 0.5f - 5, on ? IM_COL32_WHITE : kText, 32);
-  return on;
 }
 
-bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, float hi, const char* fmt,
-                       float neutral, ImU32 fill) {
+bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp::Range& r, const char* fmt,
+                       ImU32 fill) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -218,13 +283,13 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, 
   if (desc) draw_text(dl, fonts_.small, ImVec2(p.x, ly + fonts_.regular->FontSize + 6), kDim, desc, label_w);
 
   const float val_w = 120.0f;
-  const float tx0 = x1 - kControlW, tx1 = x1 - val_w - 20, ty = p.y + h * 0.5f;
+  const float tx0 = x1 - kControlW, tx1 = x1 - val_w - 20, ty = p.y + h * 0.5f, span = tx1 - tx0;
   ImGui::SetCursorScreenPos(ImVec2(tx0 - 20, p.y));
-  ImGui::InvisibleButton("##slider", ImVec2(tx1 - tx0 + 40, h));
+  ImGui::InvisibleButton("##slider", ImVec2(span + 40, h));
   bool changed = false;
   if (ImGui::IsItemActive()) {
-    const float t = std::clamp((ImGui::GetIO().MousePos.x - tx0) / (tx1 - tx0), 0.0f, 1.0f);
-    const float nv = lo + t * (hi - lo);
+    const float t = std::clamp((ImGui::GetIO().MousePos.x - tx0) / span, 0.0f, 1.0f);
+    const float nv = r.lo + t * (r.hi - r.lo);
     if (nv != *v) {
       *v = nv;
       changed = true;
@@ -232,13 +297,13 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, 
   }
   const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
 
-  const float t = std::clamp((*v - lo) / (hi - lo), 0.0f, 1.0f);
-  const float z = std::clamp((neutral - lo) / (hi - lo), 0.0f, 1.0f);
-  const float span = tx1 - tx0;
+  const float t = std::clamp((*v - r.lo) / (r.hi - r.lo), 0.0f, 1.0f);
+  const float z = std::clamp((r.neutral - r.lo) / (r.hi - r.lo), 0.0f, 1.0f);
   dl->AddRectFilled(ImVec2(tx0, ty - 4), ImVec2(tx1, ty + 4), kTrack, 4);
   const float a = tx0 + span * std::min(z, t), b = tx0 + span * std::max(z, t);
   if (b > a) dl->AddRectFilled(ImVec2(a, ty - 4), ImVec2(b, ty + 4), fill, 4);
-  if (z > 0.0f && z < 1.0f) dl->AddRectFilled(ImVec2(tx0 + span * z - 1, ty - 11), ImVec2(tx0 + span * z + 1, ty + 11), kDim);
+  if (z > 0.0f && z < 1.0f)
+    dl->AddRectFilled(ImVec2(tx0 + span * z - 1, ty - 11), ImVec2(tx0 + span * z + 1, ty + 11), kDim);
   const float kx = tx0 + span * t;
   if (hot) dl->AddCircleFilled(ImVec2(kx, ty), 26, kAccentSoft, 32);
   dl->AddCircleFilled(ImVec2(kx, ty), 15, IM_COL32_WHITE, 32);
@@ -263,11 +328,10 @@ bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
   const float h = row_height(fonts_.regular, fonts_.small, desc, desc_w);
   const float x1 = p.x + w;
 
-  ImGui::SetNextItemAllowOverlap();  // let buttons drawn on top of the row take clicks
   ImGui::InvisibleButton("##row", ImVec2(w, h));
   const bool clicked = ImGui::IsItemClicked();
   if (clicked) *v = !*v;
-  if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(x1, p.y + h), IM_COL32(255, 255, 255, 6), 6);
+  if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(x1, p.y + h), IM_COL32(255, 255, 255, 5), 6);
 
   const float ly = p.y + (desc ? 16.0f : (h - fonts_.regular->FontSize) * 0.5f);
   draw_text(dl, fonts_.regular, ImVec2(p.x, ly), kText, label);
@@ -287,8 +351,8 @@ bool Panel::nav_item(const char* label, bool selected, float width) {
   const float h = 68.0f;
   ImGui::InvisibleButton("##nav", ImVec2(width, h));
   const bool clicked = ImGui::IsItemClicked();
-  const bool hover = ImGui::IsItemHovered();
-  if (selected || hover) dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), selected ? kCard : IM_COL32(255, 255, 255, 8), 6);
+  if (selected || ImGui::IsItemHovered())
+    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), selected ? kCard : IM_COL32(255, 255, 255, 6), 6);
   if (selected) dl->AddRectFilled(ImVec2(p.x, p.y + 14), ImVec2(p.x + 5, p.y + h - 14), kAccent, 3);
   ImFont* f = selected ? fonts_.bold : fonts_.regular;
   draw_text(dl, f, ImVec2(p.x + 26, p.y + (h - f->FontSize) * 0.5f), selected ? IM_COL32_WHITE : kText, label);
@@ -305,27 +369,9 @@ bool Panel::button(const char* label, bool primary, float width) {
   const float w = width > 0 ? width : ts.x + 64, h = 60.0f;
   ImGui::InvisibleButton("##btn", ImVec2(w, h));
   const bool clicked = ImGui::IsItemClicked();
-  const bool hover = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
-  ImU32 bg = primary ? kAccent : IM_COL32(61, 68, 80, 255);
-  if (hover) bg = primary ? IM_COL32(64, 176, 255, 255) : IM_COL32(76, 84, 98, 255);
-  if (active) bg = primary ? IM_COL32(20, 130, 214, 255) : IM_COL32(50, 56, 66, 255);
-  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, 6);
+  const bool hover = ImGui::IsItemHovered();
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), primary ? (hover ? kAccentHover : kAccent) : (hover ? kButtonHover : kButton), 6);
   draw_text(dl, fonts_.bold, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
-  ImGui::PopID();
-  return clicked;
-}
-
-bool Panel::chip(const char* label, bool selected) {
-  ImGui::PushID(label);
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImVec2 p = ImGui::GetCursorScreenPos();
-  const ImVec2 ts = text_size(fonts_.small, label);
-  const float w = ts.x + 40, h = 48.0f;
-  ImGui::InvisibleButton("##chip", ImVec2(w, h));
-  const bool clicked = ImGui::IsItemClicked();
-  const ImU32 bg = selected ? kAccent : (ImGui::IsItemHovered() ? kCardHover : kCard);
-  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, h * 0.5f);
-  draw_text(dl, fonts_.small, ImVec2(p.x + 20, p.y + (h - ts.y) * 0.5f), selected ? IM_COL32_WHITE : kText, label);
   ImGui::PopID();
   return clicked;
 }
@@ -336,12 +382,15 @@ bool Panel::preset_card(const PresetEntry& e, bool selected, float width, float 
   const ImVec2 p = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton("##card", ImVec2(width, height));
   const bool clicked = ImGui::IsItemClicked();
-  const bool hover = ImGui::IsItemHovered();
-  dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), hover ? kCardHover : kCard, 8);
+  dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), ImGui::IsItemHovered() ? kCardHover : kCard, 8);
   if (selected) dl->AddRect(p, ImVec2(p.x + width, p.y + height), kAccent, 8, 0, 3.0f);
-  std::string title = e.label + (e.user ? "  ·  custom" : "");
+  const std::string title = fit_lines(fonts_.bold, e.preset.name, width - 44 - (selected && modified() ? 120 : 0), 1);
   draw_text(dl, fonts_.bold, ImVec2(p.x + 22, p.y + 18), selected ? IM_COL32_WHITE : kText, title.c_str());
-  const std::string desc = fit_lines(fonts_.small, e.description, width - 44, 2);
+  if (selected && modified()) {
+    const ImVec2 ms = text_size(fonts_.small, "modified");
+    draw_text(dl, fonts_.small, ImVec2(p.x + width - ms.x - 20, p.y + 22), kAccent, "modified");
+  }
+  const std::string desc = fit_lines(fonts_.small, e.preset.description, width - 44, 2);
   draw_text(dl, fonts_.small, ImVec2(p.x + 22, p.y + 26 + fonts_.bold->FontSize), kDim, desc.c_str(), width - 44);
   ImGui::PopID();
   return clicked;
@@ -361,10 +410,16 @@ void Panel::page_title(const char* title, const char* subtitle) {
 }
 
 void Panel::section(const char* title) {
-  ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  draw_text(dl, fonts_.bold, ImVec2(p.x, p.y + 34), kDim, title);
-  advance_to(p.x, p.y + 34 + fonts_.bold->FontSize + 10);
+  draw_text(ImGui::GetWindowDrawList(), fonts_.bold, ImVec2(p.x, p.y + 34), kDim, title);
+  advance_to(p.x, p.y + 34 + fonts_.bold->FontSize + 14);
+}
+
+void Panel::note(const char* text) {
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float wrap = ImGui::GetContentRegionAvail().x;
+  draw_text(ImGui::GetWindowDrawList(), fonts_.small, p, kDim, text, wrap);
+  advance_to(p.x, p.y + text_size(fonts_.small, text, wrap).y + 20);
 }
 
 // ----------------------------------------------------------------- pages --
@@ -379,11 +434,15 @@ void Panel::draw_sidebar(float width, float height) {
 
   bool ok = false;
   const std::string status = status_line(&ok);
-  const float sy = o.y + 44 + fonts_.title->FontSize;
-  dl->AddCircleFilled(ImVec2(o.x + pad + 8, sy + fonts_.small->FontSize * 0.5f + 1), 7, ok ? kGreen : kWarn, 16);
-  draw_text(dl, fonts_.small, ImVec2(o.x + pad + 26, sy), ok ? kText : kWarn, status.c_str(), inner - 26);
+  float y = o.y + 44 + fonts_.title->FontSize;
+  dl->AddCircleFilled(ImVec2(o.x + pad + 8, y + fonts_.small->FontSize * 0.5f + 1), 7, ok ? kGreen : kWarn, 16);
+  draw_text(dl, fonts_.small, ImVec2(o.x + pad + 26, y), ok ? kText : kWarn, status.c_str(), inner - 26);
+  y += text_size(fonts_.small, status.c_str(), inner - 26).y + 6;
 
-  advance_to(o.x + pad - 8, sy + text_size(fonts_.small, status.c_str(), inner - 26).y + 36);
+  const std::string preset = fit_lines(fonts_.small, state_.preset.name + (modified() ? " (modified)" : ""), inner, 1);
+  draw_text(dl, fonts_.small, ImVec2(o.x + pad, y), kDim, preset.c_str());
+
+  advance_to(o.x + pad - 8, y + fonts_.small->FontSize + 30);
   for (int i = 0; i < page_count(); ++i)
     if (nav_item(kPages[i], page_ == i, inner + 16)) page_ = i;
 
@@ -397,132 +456,136 @@ void Panel::draw_sidebar(float width, float height) {
     mark_params();
   }
   draw_text(dl, fonts_.bold, ImVec2(o.x + pad, by + 24), kText, "Processing");
-  draw_text(dl, fonts_.small, ImVec2(o.x + pad, by + 30 + fonts_.bold->FontSize), kDim,
-            state_.enabled ? "on" : "off");
+  draw_text(dl, fonts_.small, ImVec2(o.x + pad, by + 30 + fonts_.bold->FontSize), kDim, state_.enabled ? "on" : "off");
   toggle_switch(ImVec2(o.x + width - pad, by + 60), state_.enabled);
   advance_to(o.x, o.y + height);
+}
+
+void Panel::preset_grid(bool user) {
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const int cols = 3;
+  const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, ch = 128.0f;
+  const ImVec2 start = ImGui::GetCursorScreenPos();
+  int i = 0;
+  const PresetEntry* clicked = nullptr;
+  for (const PresetEntry& e : presets_) {
+    if (e.user != user) continue;
+    ImGui::SetCursorScreenPos(ImVec2(start.x + (i % cols) * (cw + gap), start.y + (i / cols) * (ch + gap)));
+    if (preset_card(e, e.path == state_.preset_file, cw, ch)) clicked = &e;
+    ++i;
+  }
+  const int rows = (i + cols - 1) / cols;
+  advance_to(start.x, start.y + rows * (ch + gap));
+  if (clicked) load_preset(*clicked);  // after the loop: loading does not touch presets_, but stay safe
+}
+
+void Panel::preset_actions() {
+  ImGui::Dummy(ImVec2(1, 8));
+  if (button("Save as new", true)) ask_name(Pending::SaveNew, state_.preset.name);
+  if (current_is_user()) {
+    if (modified()) {
+      ImGui::SameLine(0, 16);
+      if (button("Save changes", false)) save_changes();
+    }
+    ImGui::SameLine(0, 16);
+    if (button("Rename", false)) ask_name(Pending::Rename, loaded_.name);
+    ImGui::SameLine(0, 16);
+    const bool confirming = now_s_ < confirm_delete_until_s_;
+    if (confirming) {
+      // Second click within a few seconds really deletes.
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const ImVec2 p = ImGui::GetCursorScreenPos();
+      const char* label = "Confirm delete";
+      const ImVec2 ts = text_size(fonts_.bold, label);
+      const float w = ts.x + 64, h = 60.0f;
+      ImGui::InvisibleButton("##confirm", ImVec2(w, h));
+      dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kDanger, 6);
+      draw_text(dl, fonts_.bold, ImVec2(p.x + 32, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
+      if (ImGui::IsItemClicked()) delete_current();
+    } else if (button("Delete", false)) {
+      confirm_delete_until_s_ = now_s_ + 4.0;
+    }
+  }
 }
 
 void Panel::page_home() {
   page_title("Home", "Post-processing of the whole headset image: games, Steam, panels.");
   if (toggle_row("Processing", "Turns all effects on. Off = the image as without FrameFX.", &state_.enabled))
     mark_params();
-  if (toggle_row("A/B comparison", "The right eye shows the unprocessed image.", &state_.bypass_right))
-    mark_params();
+  if (toggle_row("A/B comparison", "The right eye shows the unprocessed image.", &state_.bypass_right)) mark_params();
 
-  section("Presets");
-  const float avail = ImGui::GetContentRegionAvail().x;
-  const int cols = 3;
-  const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, chh = 136.0f;
-  const ImVec2 start = ImGui::GetCursorScreenPos();
-  for (size_t i = 0; i < presets_.size(); ++i) {
-    const int c = int(i) % cols, r = int(i) / cols;
-    ImGui::SetCursorScreenPos(ImVec2(start.x + c * (cw + gap), start.y + r * (chh + gap)));
-    if (preset_card(presets_[i], int(i) == preset_idx_, cw, chh)) {
-      preset_idx_ = int(i);
-      load_preset(presets_[i]);
-    }
-  }
-  const int rows = int((presets_.size() + cols - 1) / cols);
-  advance_to(start.x, start.y + rows * (chh + gap) + 16);
+  section("Built-in presets");
+  preset_grid(false);
 
-  if (button("Save as custom", true)) save_user_preset();
-  ImGui::SameLine(0, 16);
-  if (button("Reset all", false)) {
-    state_.preset = fxp::Preset{};
-    state_.preset.name = "Neutral";
-    state_.preset_file.clear();
-    preset_idx_ = -1;
-    colour_dirty_ = params_dirty_ = save_pending_ = true;
-  }
+  section("My presets");
+  if (std::none_of(presets_.begin(), presets_.end(), [](const PresetEntry& e) { return e.user; }))
+    note("None yet. Adjust the sliders and press Save as new.");
+  else
+    preset_grid(true);
+  preset_actions();
 }
 
 void Panel::page_detail() {
   fxp::Preset& p = state_.preset;
   page_title("Sharpness and detail");
-  if (slider_row("Sharpness", "Contrast-adaptive, luma only", &p.sharpen.strength, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Sharpness", "Contrast-adaptive, luma only. 1 = full, up to 3 = extra strong", &p.sharpen.strength,
+                 rng::kSharpen, "%.2f", kAccent))
     mark_params();
-  if (slider_row("Lens centre only", "Keeps the lens edges soft", &p.sharpen.center_weight, 0, 1, "%.2f", 0,
+  if (slider_row("Lens centre only", "Keeps the lens edges soft", &p.sharpen.center_weight, rng::kCenterWeight, "%.2f",
                  kAccent))
     mark_params();
-  if (slider_row("Anti-halo", "Removes bright outlines around edges", &p.sharpen.anti_halo, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Anti-halo", "Removes bright outlines around edges", &p.sharpen.anti_halo, rng::kAntiHalo, "%.2f",
+                 kAccent))
     mark_params();
   section("Banding");
-  if (slider_row("Debanding", "Smooths steps in skies and shadows", &p.deband.strength, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Debanding", "Smooths steps in skies and shadows", &p.deband.strength, rng::kDeband, "%.2f", kAccent))
     mark_params();
-  if (slider_row("Dithering", "Fine noise against banding after colour grading", &p.deband.dither, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Dithering", "Fine noise against banding after colour grading", &p.deband.dither, rng::kDither, "%.2f",
+                 kAccent))
     mark_params();
 }
 
 void Panel::page_color() {
   fxp::Preset& p = state_.preset;
   page_title("Colour");
-  if (slider_row("Exposure", "Brightness in EV stops", &p.color.exposure, -2, 2, "%+.2f EV", 0, kAccent)) mark_colour();
-  if (slider_row("Contrast", nullptr, &p.color.contrast, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
-  if (slider_row("Saturation", nullptr, &p.color.saturation, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
-  if (slider_row("Vibrance", "Boosts muted colours, keeps skin tones natural", &p.color.vibrance, -1, 1, "%+.2f", 0, kAccent))
+  if (slider_row("Exposure", "Brightness in EV stops", &p.color.exposure, rng::kExposure, "%+.2f EV", kAccent))
     mark_colour();
-  if (slider_row("Temperature", "Left cooler, right warmer", &p.color.temperature, -1, 1, "%+.2f", 0, kWarn))
+  if (slider_row("Contrast", nullptr, &p.color.contrast, rng::kContrast, "%+.2f", kAccent)) mark_colour();
+  if (slider_row("Saturation", nullptr, &p.color.saturation, rng::kSaturation, "%+.2f", kAccent)) mark_colour();
+  if (slider_row("Vibrance", "Boosts muted colours, keeps skin tones natural", &p.color.vibrance, rng::kVibrance,
+                 "%+.2f", kAccent))
     mark_colour();
-  if (slider_row("Tint", "Left greener, right more magenta", &p.color.tint, -1, 1, "%+.2f", 0,
-                 IM_COL32(200, 110, 220, 255)))
+  if (slider_row("Temperature", "Left cooler, right warmer", &p.color.temperature, rng::kTemperature, "%+.2f", kWarn))
     mark_colour();
-  if (slider_row("Blue light filter", "Easier on the eyes in the evening", &p.color.blue_filter, 0, 1, "%.2f", 0, kWarn)) mark_colour();
-
-  section("3D LUT (.cube)");
-  if (chip("None", !p.lut)) {
-    p.lut.reset();
+  if (slider_row("Tint", "Left greener, right more magenta", &p.color.tint, rng::kTint, "%+.2f", kMagenta))
     mark_colour();
-  }
-  for (const std::string& f : luts_) {
-    ImGui::SameLine(0, 12);
-    if (ImGui::GetCursorScreenPos().x + text_size(fonts_.small, f.c_str()).x + 40 >
-        ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 40)
-      ImGui::NewLine();
-    if (chip(f.c_str(), p.lut && p.lut->file == f)) {
-      p.lut = fxp::LutRef{f, p.lut ? p.lut->mix : 1.0f};
-      mark_colour();
-    }
-  }
-  ImGui::Dummy(ImVec2(1, 12));
-  if (luts_.empty()) {
-    const std::string hint = "Put .cube files into " + fxp::luts_dir();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 hp = ImGui::GetCursorScreenPos();
-    draw_text(dl, fonts_.small, hp, kDim, hint.c_str(), ImGui::GetContentRegionAvail().x);
-    advance_to(hp.x, hp.y + fonts_.small->FontSize * 2 + 8);
-  }
-  if (p.lut && slider_row("Mix", nullptr, &p.lut->mix, 0, 1, "%.2f", 0, kAccent)) mark_colour();
-  if (!applier_.lut_error().empty()) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 ep = ImGui::GetCursorScreenPos();
-    draw_text(dl, fonts_.small, ep, kError, applier_.lut_error().c_str(), ImGui::GetContentRegionAvail().x);
-    advance_to(ep.x, ep.y + fonts_.small->FontSize + 12);
-  }
+  if (slider_row("Blue light filter", "Easier on the eyes in the evening", &p.color.blue_filter, rng::kBlueFilter,
+                 "%.2f", kWarn))
+    mark_colour();
 }
 
 void Panel::page_tone() {
   fxp::Preset& p = state_.preset;
   page_title("Levels and tones");
-  if (slider_row("Black point", "What counts as black", &p.levels.black, 0, 0.2f, "%.3f", 0, kAccent)) mark_colour();
-  if (slider_row("White point", "What counts as white", &p.levels.white, 0.8f, 1, "%.3f", 1, kAccent)) mark_colour();
-  if (slider_row("Gamma", "Midtone brightness", &p.levels.gamma, 0.5f, 2, "%.2f", 1, kAccent)) mark_colour();
+  if (slider_row("Black point", "What counts as black", &p.levels.black, rng::kBlack, "%.3f", kAccent)) mark_colour();
+  if (slider_row("White point", "What counts as white", &p.levels.white, rng::kWhite, "%.3f", kAccent)) mark_colour();
+  if (slider_row("Gamma", "Midtone brightness", &p.levels.gamma, rng::kGamma, "%.2f", kAccent)) mark_colour();
 
   const char* names[3] = {"Red", "Green", "Blue"};
   const ImU32 fills[3] = {kRed, kGreenCh, kBlueCh};
   struct Group {
     const char* title;
     std::array<float, 3>* v;
-    float lo, hi, neutral;
+    fxp::Range r;
     const char* fmt;
-  } groups[3] = {{"Shadows (lift)", &p.tone.lift, -0.25f, 0.25f, 0.0f, "%+.3f"},
-                 {"Midtones (gamma)", &p.tone.gamma, 0.5f, 2.0f, 1.0f, "%.2f"},
-                 {"Highlights (gain)", &p.tone.gain, 0.5f, 2.0f, 1.0f, "%.2f"}};
+  } groups[3] = {{"Shadows (lift)", &p.tone.lift, rng::kLift, "%+.3f"},
+                 {"Midtones (gamma)", &p.tone.gamma, rng::kToneGamma, "%.2f"},
+                 {"Highlights (gain)", &p.tone.gain, rng::kGain, "%.2f"}};
   for (Group& g : groups) {
     section(g.title);
     ImGui::PushID(g.title);
     for (int c = 0; c < 3; ++c)
-      if (slider_row(names[c], nullptr, &(*g.v)[size_t(c)], g.lo, g.hi, g.fmt, g.neutral, fills[c])) mark_colour();
+      if (slider_row(names[c], nullptr, &(*g.v)[size_t(c)], g.r, g.fmt, fills[c])) mark_colour();
     ImGui::PopID();
   }
 }
@@ -556,7 +619,6 @@ void Panel::draw() {
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();
 
-  // Toast, bottom-right.
   if (!toast_.empty() && now_s_ < toast_until_s_) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ImVec2 ts = text_size(fonts_.regular, toast_.c_str());
@@ -599,6 +661,10 @@ bool Panel::tick(double now_s) {
   }
   if (!toast_.empty() && now_s >= toast_until_s_) {
     toast_.clear();
+    redraw = true;
+  }
+  if (confirm_delete_until_s_ > 0 && now_s >= confirm_delete_until_s_) {
+    confirm_delete_until_s_ = 0;  // the "Confirm delete" button reverts
     redraw = true;
   }
   return redraw;

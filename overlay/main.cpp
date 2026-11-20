@@ -113,21 +113,16 @@ UiFonts setup_imgui() {
   });
   if (bold.empty()) bold = regular;
 
-  // Latin + Cyrillic + the few symbols the panel uses (arrows, triangles, ellipsis).
-  static ImVector<ImWchar> ranges;
-  ImFontGlyphRangesBuilder builder;
-  builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
-  static const ImWchar extra[] = {0x2010, 0x2027, 0x2190, 0x2193, 0x25B2, 0x25BC, 0};
-  builder.AddRanges(extra);
-  builder.BuildRanges(&ranges);
+  // Latin plus Cyrillic, so preset names typed in any of them display.
+  const ImWchar* ranges = io.Fonts->GetGlyphRangesCyrillic();
 
   UiFonts fonts;
   if (!regular.empty()) {
     std::fprintf(stderr, "[framefx-overlay] font %s\n", regular.c_str());
-    fonts.regular = io.Fonts->AddFontFromFileTTF(regular.c_str(), 30.0f, nullptr, ranges.Data);
-    fonts.bold = io.Fonts->AddFontFromFileTTF(bold.c_str(), 30.0f, nullptr, ranges.Data);
-    fonts.title = io.Fonts->AddFontFromFileTTF(bold.c_str(), 46.0f, nullptr, ranges.Data);
-    fonts.small = io.Fonts->AddFontFromFileTTF(regular.c_str(), 24.0f, nullptr, ranges.Data);
+    fonts.regular = io.Fonts->AddFontFromFileTTF(regular.c_str(), 30.0f, nullptr, ranges);
+    fonts.bold = io.Fonts->AddFontFromFileTTF(bold.c_str(), 30.0f, nullptr, ranges);
+    fonts.title = io.Fonts->AddFontFromFileTTF(bold.c_str(), 46.0f, nullptr, ranges);
+    fonts.small = io.Fonts->AddFontFromFileTTF(regular.c_str(), 24.0f, nullptr, ranges);
   }
   if (!fonts.regular || !fonts.bold || !fonts.title || !fonts.small) {
     std::fprintf(stderr, "[framefx-overlay] no TTF with Cyrillic found, using the built-in font\n");
@@ -243,6 +238,12 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> raw;
 
   Panel panel(shm, fonts);
+  // Preset names are typed on SteamVR's own keyboard; the result arrives as an overlay event.
+  panel.set_text_request([overlay](const std::string& prompt, const std::string& initial) {
+    return vr::VROverlay()->ShowKeyboardForOverlay(overlay, vr::k_EGamepadTextInputModeNormal,
+                                                   vr::k_EGamepadTextInputLineModeSingleLine, 0, prompt.c_str(), 40,
+                                                   initial.c_str(), 0) == vr::VROverlayError_None;
+  });
   int redraw_frames = 3;
   double last = now_s();
   bool running = true;
@@ -270,6 +271,15 @@ int main(int argc, char** argv) {
         }
         case vr::VREvent_ScrollSmooth:
           io.AddMouseWheelEvent(ev.data.scroll.xdelta, ev.data.scroll.ydelta);
+          break;
+        case vr::VREvent_KeyboardDone: {
+          char text[256] = {};
+          vr::VROverlay()->GetKeyboardText(text, sizeof(text));
+          panel.on_text_entered(text);
+          break;
+        }
+        case vr::VREvent_KeyboardClosed:
+          panel.on_text_cancelled();
           break;
         default:
           break;

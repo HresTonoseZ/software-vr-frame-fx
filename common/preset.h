@@ -1,18 +1,39 @@
-// Preset model (mirrors presets/schema.json) plus the runtime state file.
+// Preset model (mirrors presets/schema.json), slider ranges and the runtime state file.
 #pragma once
 
 #include <array>
-#include <optional>
 #include <string>
 
 #include "framefx_shm.h"
 
 namespace framefx {
 
-struct LutRef {
-  std::string file;  // relative to the luts directory, *.cube
-  float mix = 1.0f;
+// Allowed range and neutral value of a control. The single source of truth for
+// clamping, the panel sliders and presets/schema.json.
+struct Range {
+  float lo, hi, neutral;
 };
+
+namespace ranges {
+constexpr Range kSharpen{0.0f, 3.0f, 0.0f};
+constexpr Range kCenterWeight{0.0f, 1.0f, 0.0f};
+constexpr Range kAntiHalo{0.0f, 1.0f, 0.0f};
+constexpr Range kBlack{0.0f, 0.25f, 0.0f};
+constexpr Range kWhite{0.75f, 1.0f, 1.0f};
+constexpr Range kGamma{0.4f, 2.5f, 1.0f};
+constexpr Range kExposure{-3.0f, 3.0f, 0.0f};
+constexpr Range kContrast{-1.0f, 2.0f, 0.0f};
+constexpr Range kSaturation{-1.0f, 2.0f, 0.0f};
+constexpr Range kVibrance{-1.0f, 2.0f, 0.0f};
+constexpr Range kTemperature{-2.0f, 2.0f, 0.0f};
+constexpr Range kTint{-2.0f, 2.0f, 0.0f};
+constexpr Range kBlueFilter{0.0f, 1.0f, 0.0f};
+constexpr Range kLift{-0.3f, 0.3f, 0.0f};
+constexpr Range kToneGamma{0.4f, 2.5f, 1.0f};
+constexpr Range kGain{0.4f, 2.5f, 1.0f};
+constexpr Range kDeband{0.0f, 2.0f, 0.0f};
+constexpr Range kDither{0.0f, 2.0f, 0.0f};
+}  // namespace ranges
 
 struct Preset {
   std::string name = "Untitled";
@@ -36,18 +57,20 @@ struct Preset {
   struct {
     float strength = 0, dither = 0;
   } deband;
-  std::optional<LutRef> lut;
 };
 
-// Everything the overlay persists between runs (~/.local/share/framefx/user/current.json).
+// True when two presets produce the same image (name and description ignored).
+bool same_settings(const Preset& a, const Preset& b);
+
+// Everything the panel persists between runs (~/.local/share/framefx/user/current.json).
 struct RuntimeState {
   bool enabled = true;
   bool bypass_right = false;  // A/B comparison
-  std::string preset_file;    // file the settings came from, informational
+  std::string preset_file;    // file the settings came from (to show "modified")
   Preset preset;
 };
 
-// Clamps every field to the ranges declared in presets/schema.json.
+// Clamps every field to its range.
 void clamp_preset(Preset& p);
 
 // JSON <-> model. Parsing is lenient: missing fields keep defaults,
@@ -66,7 +89,6 @@ Params make_params(const RuntimeState& s);
 std::string data_dir();          // ~/.local/share/framefx (program files)
 std::string config_dir();        // .../framefx/user (settings, survives updates)
 std::string user_presets_dir();  // .../framefx/user/presets
-std::string luts_dir();          // .../framefx/user/luts
 std::string state_file();        // .../framefx/user/current.json
 std::string kill_switch_file();  // .../framefx/user/disable
 std::string log_dir();           // .../framefx/logs

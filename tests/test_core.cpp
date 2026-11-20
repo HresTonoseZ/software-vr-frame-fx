@@ -51,14 +51,14 @@ static void test_neutral_is_identity() {
     for (int g = 0; g <= 16; ++g)
       for (int b = 0; b <= 16; ++b) {
         const Rgb in{r / 16.0f, g / 16.0f, b / 16.0f};
-        const Rgb out = grade(p, nullptr, in);
+        const Rgb out = grade(p, in);
         for (int k = 0; k < 3; ++k) worst = std::max(worst, std::fabs(out[k] - in[k]));
       }
   std::printf("neutral max error %.2e\n", worst);
   CHECK(worst < 1e-4f);
 
   std::vector<uint16_t> lut(kLutTexels * 4);
-  bake_lut(p, nullptr, lut.data());
+  bake_lut(p, lut.data());
   // Texel (r=32, g=0, b=0) must be red = 1.
   CHECK(std::fabs(half_to_float(lut[32 * 4 + 0]) - 1.0f) < 1e-3f);
   CHECK(std::fabs(half_to_float(lut[32 * 4 + 1])) < 1e-3f);
@@ -72,55 +72,34 @@ static void test_controls_move_in_the_right_direction() {
 
   Preset p;
   p.color.exposure = 1.0f;
-  CHECK(grade(p, nullptr, grey)[1] > 0.6f);
+  CHECK(grade(p, grey)[1] > 0.6f);
 
   p = Preset{};
   p.levels.gamma = 1.3f;
-  CHECK(grade(p, nullptr, grey)[1] > 0.5f);
+  CHECK(grade(p, grey)[1] > 0.5f);
 
   p = Preset{};
   p.levels.black = 0.1f;
-  CHECK(grade(p, nullptr, Rgb{0.05f, 0.05f, 0.05f})[0] == 0.0f);
+  CHECK(grade(p, Rgb{0.05f, 0.05f, 0.05f})[0] == 0.0f);
 
   p = Preset{};
   p.color.saturation = -1.0f;
-  const Rgb mono = grade(p, nullptr, orange);
+  const Rgb mono = grade(p, orange);
   CHECK(std::fabs(mono[0] - mono[1]) < 1e-3f && std::fabs(mono[1] - mono[2]) < 1e-3f);
 
   p = Preset{};
   p.color.temperature = 1.0f;
-  const Rgb warm = grade(p, nullptr, grey);
+  const Rgb warm = grade(p, grey);
   CHECK(warm[0] > warm[2]);
 
   p = Preset{};
   p.color.blue_filter = 1.0f;
-  CHECK(grade(p, nullptr, grey)[2] < 0.5f);
+  CHECK(grade(p, grey)[2] < 0.5f);
 
   p = Preset{};
   p.color.contrast = 0.5f;
-  CHECK(luma(grade(p, nullptr, Rgb{0.8f, 0.8f, 0.8f})) > 0.8f);
-  CHECK(luma(grade(p, nullptr, Rgb{0.2f, 0.2f, 0.2f})) < 0.2f);
-}
-
-static void test_cube() {
-  // 2x2x2 LUT that inverts colours.
-  const std::string text =
-      "# test\nTITLE \"inv\"\nLUT_3D_SIZE 2\n"
-      "1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n";
-  CubeLut lut;
-  std::string err;
-  CHECK(parse_cube(text, lut, &err));
-  const Rgb s = lut.sample({0.25f, 0.5f, 1.0f});
-  CHECK(std::fabs(s[0] - 0.75f) < 1e-5f && std::fabs(s[1] - 0.5f) < 1e-5f && std::fabs(s[2]) < 1e-5f);
-
-  Preset p;
-  p.lut = LutRef{"inv.cube", 1.0f};
-  const Rgb g = grade(p, &lut, {0.2f, 0.4f, 0.6f});
-  CHECK(std::fabs(g[0] - 0.8f) < 1e-4f);
-
-  CubeLut bad;
-  CHECK(!parse_cube("LUT_3D_SIZE 2\n1 1 1\n", bad, &err));
-  CHECK(!parse_cube("LUT_1D_SIZE 16\n", bad, &err));
+  CHECK(luma(grade(p, Rgb{0.8f, 0.8f, 0.8f})) > 0.8f);
+  CHECK(luma(grade(p, Rgb{0.2f, 0.2f, 0.2f})) < 0.2f);
 }
 
 static void test_presets_load_and_roundtrip() {
@@ -142,17 +121,28 @@ static void test_presets_load_and_roundtrip() {
     CHECK(preset_from_json(preset_to_json(p), q, &err));
     CHECK(q.name == p.name && q.sharpen.strength == p.sharpen.strength && q.tone.gain == p.tone.gain);
     // Every preset must produce a sane LUT.
-    const Rgb out = grade(p, nullptr, {0.5f, 0.5f, 0.5f});
+    const Rgb out = grade(p, {0.5f, 0.5f, 0.5f});
     for (float v : out) CHECK(v >= 0.0f && v <= 1.0f);
     ++count;
   }
   if (d) closedir(d);
   std::printf("presets checked: %d\n", count);
-  CHECK(count >= 7);
+  CHECK(count >= 12);
 
   Preset clamped;
   CHECK(preset_from_json(R"({"sharpen":{"strength":5},"levels":{"white":0.1}})", clamped, nullptr));
-  CHECK(clamped.sharpen.strength == 1.0f && clamped.levels.white == 0.8f);
+  CHECK(clamped.sharpen.strength == ranges::kSharpen.hi && clamped.levels.white == ranges::kWhite.lo);
+
+  // Sharpness above 1 is allowed now.
+  Preset strong;
+  CHECK(preset_from_json(R"({"sharpen":{"strength":2.5}})", strong, nullptr) && strong.sharpen.strength == 2.5f);
+
+  // same_settings ignores names, catches any slider change.
+  Preset x, y;
+  y.name = "other";
+  CHECK(same_settings(x, y));
+  y.tone.gain[2] = 1.1f;
+  CHECK(!same_settings(x, y));
 }
 
 static void test_state_roundtrip() {
@@ -223,7 +213,6 @@ int main() {
   test_srgb_roundtrip();
   test_neutral_is_identity();
   test_controls_move_in_the_right_direction();
-  test_cube();
   test_presets_load_and_roundtrip();
   test_state_roundtrip();
   test_shm();

@@ -6,6 +6,5 @@
   "levels": { "black": 0, "white": 1, "gamma": 1 },
   "color": { "exposure": 0, "contrast": 0, "saturation": 0, "vibrance": 0, "temperature": 0, "tint": 0, "blue_filter": 0 },
   "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
-  "deband": { "strength": 0, "dither": 0 },
-  "lut": null
+  "deband": { "strength": 0, "dither": 0 }
 }

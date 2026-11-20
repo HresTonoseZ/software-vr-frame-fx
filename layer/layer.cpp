@@ -163,7 +163,6 @@ struct DeviceData {
   uint64_t frames = 0;
   uint64_t last_stats_ns = 0;
   uint32_t pass_mode = framefx::kPassNone;
-  uint64_t injected_frames = 0, separate_frames = 0;
   bool warned_queue = false;
 };
 
@@ -704,7 +703,7 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
   FX_CHECK(dv->d.CreateDescriptorPool(dv->device, &dpi, nullptr, &sc.dpool));
 
   std::unique_ptr<uint16_t[]> identity(new uint16_t[framefx::kLutTexels * 4]);
-  framefx::bake_lut(framefx::Preset{}, nullptr, identity.get());
+  framefx::bake_lut(framefx::Preset{}, identity.get());
 
   sc.slots.resize(n);
   for (uint32_t i = 0; i < n; ++i) {
@@ -1499,7 +1498,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   if (dv->frames == kGuardResetFrames) write_guard(0);
 
   if (todo.empty()) {
-    dv->injected_frames += 1;
     publish_stats(dv, *work[0].first, framefx::kPassInjected);
     l.unlock();
     return dv->d.QueuePresentKHR(queue, pi);
@@ -1559,7 +1557,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   VkPresentInfoKHR out = *pi;
   out.waitSemaphoreCount = uint32_t(signals.size());
   out.pWaitSemaphores = signals.data();
-  dv->separate_frames += 1;
   publish_stats(dv, *work[0].first, framefx::kPassSeparate);
   l.unlock();
   return dv->d.QueuePresentKHR(queue, &out);

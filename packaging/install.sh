@@ -158,8 +158,10 @@ for f in framefx-overlay libVkLayer_framefx.so VkLayer_framefx.json.in framefx.v
 done
 
 stop_overlay
-mkdir -p "$DATA" "$USER_DIR/presets" "$USER_DIR/luts" "$LOGS" "$(dirname "$LAYER_JSON")"
-rm -rf "$USER_DIR/shaders"  # custom shaders were removed in 0.3
+mkdir -p "$DATA" "$USER_DIR/presets" "$LOGS" "$(dirname "$LAYER_JSON")"
+# Folders of removed features (custom shaders, .cube LUTs).
+rm -rf "$USER_DIR/shaders"
+rm -rf "$USER_DIR/luts"
 
 # Migrate settings from the old layout once.
 if [ -d "$LEGACY_CONF" ]; then

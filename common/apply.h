@@ -2,7 +2,6 @@
 #pragma once
 
 #include <memory>
-#include <string>
 
 #include "color.h"
 #include "framefx_shm.h"
@@ -15,15 +14,7 @@ class StateApplier {
   // Writes params; re-bakes and writes the LUT when `colour_changed`.
   void apply(Shm* shm, const RuntimeState& s, bool colour_changed);
 
-  // Last .cube load error, empty when fine.
-  const std::string& lut_error() const { return lut_error_; }
-
  private:
-  const CubeLut* cube_for(const RuntimeState& s);
-
-  std::string cube_file_;
-  std::unique_ptr<CubeLut> cube_;
-  std::string lut_error_;
   std::unique_ptr<uint16_t[]> buf_;
 };
 

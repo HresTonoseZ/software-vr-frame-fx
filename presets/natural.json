@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Natural",
+  "description": "A gentle everyday boost: light sharpening and a little vibrance, colours stay true.",
+  "sharpen": { "strength": 0.35, "center_weight": 0.5, "anti_halo": 0.5 },
+  "levels": { "black": 0, "white": 1, "gamma": 1 },
+  "color": { "exposure": 0, "contrast": 0.05, "saturation": 0, "vibrance": 0.12, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.1, "dither": 0.3 }
+}

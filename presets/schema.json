@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "framefx-preset",
   "title": "FrameFX preset",
-  "description": "A FrameFX post-processing preset. All values are normalised; each field's description gives its neutral value. The panel shows them as percentages or 0..255.",
+  "description": "A FrameFX post-processing preset. Each field's description gives its neutral value. Ranges match common/preset.h.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "name", "sharpen", "levels", "color", "tone", "deband"],
@@ -15,8 +15,8 @@
       "additionalProperties": false,
       "required": ["strength", "center_weight", "anti_halo"],
       "properties": {
-        "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "Contrast-adaptive sharpening on luma. 0 = off (the step is skipped)." },
-        "center_weight": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 = whole frame, 1 = lens centre only (edges are left soft)." },
+        "strength": { "type": "number", "minimum": 0, "maximum": 3, "description": "Contrast-adaptive sharpening on luma. 0 = off, 1 = full CAS, up to 3 = extra strong." },
+        "center_weight": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 = whole frame, 1 = lens centre only." },
         "anti_halo": { "type": "number", "minimum": 0, "maximum": 1, "description": "Suppresses halos around high-contrast edges." }
       }
     },
@@ -25,9 +25,9 @@
       "additionalProperties": false,
       "required": ["black", "white", "gamma"],
       "properties": {
-        "black": { "type": "number", "minimum": 0, "maximum": 0.2, "description": "Black point (fraction). Neutral 0." },
-        "white": { "type": "number", "minimum": 0.8, "maximum": 1, "description": "White point (fraction). Neutral 1." },
-        "gamma": { "type": "number", "minimum": 0.5, "maximum": 2, "description": "Midtone gamma. Neutral 1; >1 = brighter." }
+        "black": { "type": "number", "minimum": 0, "maximum": 0.25, "description": "Black point. Neutral 0." },
+        "white": { "type": "number", "minimum": 0.75, "maximum": 1, "description": "White point. Neutral 1." },
+        "gamma": { "type": "number", "minimum": 0.4, "maximum": 2.5, "description": "Midtone gamma. Neutral 1; >1 = brighter." }
       }
     },
     "color": {
@@ -35,12 +35,12 @@
       "additionalProperties": false,
       "required": ["exposure", "contrast", "saturation", "vibrance", "temperature", "tint", "blue_filter"],
       "properties": {
-        "exposure": { "type": "number", "minimum": -2, "maximum": 2, "description": "Exposure in EV. Neutral 0." },
-        "contrast": { "type": "number", "minimum": -1, "maximum": 1, "description": "Contrast around 18% grey. Neutral 0." },
-        "saturation": { "type": "number", "minimum": -1, "maximum": 1, "description": "Saturation. -1 = greyscale. Neutral 0." },
-        "vibrance": { "type": "number", "minimum": -1, "maximum": 1, "description": "Saturation of muted colours only (skin tones stay natural). Neutral 0." },
-        "temperature": { "type": "number", "minimum": -1, "maximum": 1, "description": "<0 cooler, >0 warmer. Neutral 0." },
-        "tint": { "type": "number", "minimum": -1, "maximum": 1, "description": "<0 greener, >0 more magenta. Neutral 0." },
+        "exposure": { "type": "number", "minimum": -3, "maximum": 3, "description": "Exposure in EV. Neutral 0." },
+        "contrast": { "type": "number", "minimum": -1, "maximum": 2, "description": "Contrast around 18% grey. Neutral 0." },
+        "saturation": { "type": "number", "minimum": -1, "maximum": 2, "description": "-1 = greyscale. Neutral 0." },
+        "vibrance": { "type": "number", "minimum": -1, "maximum": 2, "description": "Saturation of muted colours only. Neutral 0." },
+        "temperature": { "type": "number", "minimum": -2, "maximum": 2, "description": "<0 cooler, >0 warmer. Neutral 0." },
+        "tint": { "type": "number", "minimum": -2, "maximum": 2, "description": "<0 greener, >0 more magenta. Neutral 0." },
         "blue_filter": { "type": "number", "minimum": 0, "maximum": 1, "description": "Blue light filter. Neutral 0." }
       }
     },
@@ -50,9 +50,9 @@
       "required": ["lift", "gamma", "gain"],
       "description": "Lift/Gamma/Gain per channel [R, G, B].",
       "properties": {
-        "lift": { "$ref": "#/$defs/rgb_offset", "description": "Shadow offset. Neutral [0,0,0]." },
-        "gamma": { "$ref": "#/$defs/rgb_mul", "description": "Midtones. Neutral [1,1,1]." },
-        "gain": { "$ref": "#/$defs/rgb_mul", "description": "Highlights. Neutral [1,1,1]." }
+        "lift": { "$ref": "#/$defs/lift", "description": "Shadows. Neutral [0,0,0]." },
+        "gamma": { "$ref": "#/$defs/mul", "description": "Midtones. Neutral [1,1,1]." },
+        "gain": { "$ref": "#/$defs/mul", "description": "Highlights. Neutral [1,1,1]." }
       }
     },
     "deband": {
@@ -60,22 +60,13 @@
       "additionalProperties": false,
       "required": ["strength", "dither"],
       "properties": {
-        "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "Gradient debanding. 0 = off (the step is skipped)." },
-        "dither": { "type": "number", "minimum": 0, "maximum": 1, "description": "Output dithering against banding after colour grading." }
-      }
-    },
-    "lut": {
-      "type": ["object", "null"],
-      "additionalProperties": false,
-      "required": ["file", "mix"],
-      "properties": {
-        "file": { "type": "string", "pattern": "\\.cube$", "description": "Path to a .cube file relative to ~/.local/share/framefx/user/luts/." },
-        "mix": { "type": "number", "minimum": 0, "maximum": 1 }
+        "strength": { "type": "number", "minimum": 0, "maximum": 2, "description": "Gradient debanding. 0 = off." },
+        "dither": { "type": "number", "minimum": 0, "maximum": 2, "description": "Output dithering against banding. 0 = off." }
       }
     }
   },
   "$defs": {
-    "rgb_offset": { "type": "array", "items": { "type": "number", "minimum": -0.25, "maximum": 0.25 }, "minItems": 3, "maxItems": 3 },
-    "rgb_mul": { "type": "array", "items": { "type": "number", "minimum": 0.5, "maximum": 2 }, "minItems": 3, "maxItems": 3 }
+    "lift": { "type": "array", "items": { "type": "number", "minimum": -0.3, "maximum": 0.3 }, "minItems": 3, "maxItems": 3 },
+    "mul": { "type": "array", "items": { "type": "number", "minimum": 0.4, "maximum": 2.5 }, "minItems": 3, "maxItems": 3 }
   }
 }

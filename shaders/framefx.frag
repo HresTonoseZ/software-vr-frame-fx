@@ -17,11 +17,11 @@ layout(push_constant) uniform PC {
   ivec2 size;
   int eyes;           // 1 = one view per image, 2 = side-by-side
   uint flags;         // bit0 enabled, bit1 bypass right half (A/B)
-  float sharpen;      // 0..1
+  float sharpen;      // 0..3 (1 = full CAS, above 1 extrapolates)
   float antiHalo;     // 0..1
   float centerWeight; // 0..1
-  float deband;       // 0..1
-  float dither;       // 0..1
+  float deband;       // 0..2
+  float dither;       // 0..2
 } pc;
 
 layout(location = 0) out vec4 outColor;
@@ -93,12 +93,14 @@ void main() {
     vec3 e = fetch(p + ivec2(1, 0)), w = fetch(p + ivec2(-1, 0));
     vec3 mn = min(c, min(min(n, s), min(e, w)));
     vec3 mx = max(c, max(max(n, s), max(e, w)));
+    // Full-strength CAS (weight -0.2 keeps the denominator positive), then the
+    // luma change is scaled by the slider so values above 1 extrapolate safely.
     vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
-    vec3 wgt = amp * (-0.2 * pc.sharpen);
+    vec3 wgt = amp * -0.2;
     vec3 sharp = (c + (n + s + e + w) * wgt) / (1.0 + 4.0 * wgt);
 
     float lc = luma(c);
-    float ls = luma(sharp);
+    float ls = lc + (luma(sharp) - lc) * pc.sharpen;
     if (pc.antiHalo > 0.0) {
       float ln = luma(n), lsS = luma(s), le = luma(e), lw = luma(w);
       float lmin = min(lc, min(min(ln, lsS), min(le, lw)));

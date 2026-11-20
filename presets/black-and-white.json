@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Black and white",
+  "description": "Classic monochrome with extra contrast and a touch of sharpening.",
+  "sharpen": { "strength": 0.4, "center_weight": 0.5, "anti_halo": 0.5 },
+  "levels": { "black": 0.02, "white": 1, "gamma": 1 },
+  "color": { "exposure": 0, "contrast": 0.35, "saturation": -1, "vibrance": 0, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.2, "dither": 0.5 }
+}
