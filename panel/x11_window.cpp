@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
+#include <cstring>
 #include <clocale>
 #include <cstdio>
 #include <vector>
@@ -241,6 +242,9 @@ bool X11Window::open(int width, int height, const char* title) {
   set_icon(dpy, win_);
   set_cursor(dpy, win_);
   XMapWindow(dpy, win_);
+  // Close requests addressed to a window manager (_NET_CLOSE_WINDOW) go to the root window.
+  XSelectInput(dpy, root, SubstructureNotifyMask);
+  root_ = root;
   w_ = width;
   h_ = height;
 
@@ -276,14 +280,18 @@ bool X11Window::pump(ImGuiIO& io, bool* had_input) {
     XEvent e;
     XNextEvent(dpy, &e);
     if (XFilterEvent(&e, None)) continue;
+    if (e.type == ClientMessage) {
+      char* type = XGetAtomName(dpy, e.xclient.message_type);
+      const bool ours = e.xclient.window == Window(win_);
+      std::fprintf(stderr, "[framefx] x11: client message %s for window 0x%lx%s\n", type ? type : "?",
+                   e.xclient.window, ours ? " (ours)" : "");
+      if (ours && type && std::strcmp(type, "_NET_CLOSE_WINDOW") == 0) alive = false;
+      if (ours && Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
+      if (type) XFree(type);
+      continue;
+    }
+    if (e.xany.window != Window(win_)) continue;  // other windows' structure events from the root
     switch (e.type) {
-      case ClientMessage: {
-        if (Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
-        char* type = XGetAtomName(dpy, e.xclient.message_type);
-        std::fprintf(stderr, "[framefx] x11: client message %s\n", type ? type : "?");
-        if (type) XFree(type);
-        break;
-      }
       case UnmapNotify:
         std::fprintf(stderr, "[framefx] x11: window unmapped\n");
         break;

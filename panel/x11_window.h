@@ -35,6 +35,7 @@ class X11Window {
   void* dpy_ = nullptr;  // Display*
   unsigned long win_ = 0;
   unsigned long wm_delete_ = 0;
+  unsigned long root_ = 0;
   void* im_ = nullptr;   // XIM
   void* ic_ = nullptr;   // XIC
   EGLDisplay egl_dpy_ = EGL_NO_DISPLAY;
