@@ -12,7 +12,7 @@
 namespace framefx {
 
 constexpr uint32_t kShmMagic = 0x46584631;  // "FXF1"
-constexpr uint32_t kShmVersion = 3;
+constexpr uint32_t kShmVersion = 4;
 constexpr int kLutSize = 33;
 constexpr size_t kLutTexels = size_t(kLutSize) * kLutSize * kLutSize;
 
@@ -77,9 +77,14 @@ struct Shm {
   uint16_t lut[kLutTexels * 4];
 
   SeqBlock<Stats> stats;
+
+  // CLOCK_MONOTONIC heartbeat of the running settings panel; 0 when it quit.
+  // Processing runs only while FrameFX is running (open or hidden).
+  std::atomic<uint64_t> panel_alive_ns;
 };
 
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "shared-memory atomics must be lock free");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "shared-memory atomics must be lock free");
 
 // Maps the shared state, creating and initializing it if needed.
 // `init` is called exactly once across processes for a fresh mapping.
@@ -116,5 +121,12 @@ void lut_write(Shm* shm, const uint16_t* src);
 bool lut_read_if_new(const Shm* shm, uint32_t& known_gen, uint16_t* dst);
 
 uint64_t monotonic_ns();
+
+// The panel beats every ~100 ms; after this long without a beat it is gone.
+constexpr uint64_t kPanelTimeoutNs = 3000000000ull;
+inline bool panel_alive(const Shm* shm) {
+  const uint64_t t = shm->panel_alive_ns.load(std::memory_order_acquire);
+  return t != 0 && monotonic_ns() - t < kPanelTimeoutNs;
+}
 
 }  // namespace framefx

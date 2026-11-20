@@ -1310,6 +1310,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
 
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1372,6 +1373,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
 
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1511,6 +1513,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   }
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
