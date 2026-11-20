@@ -46,7 +46,7 @@ RuntimeState load_state_or_default() {
   if (read_text_file(state_file(), text) && state_from_json(text, s, nullptr)) return s;
   RuntimeState neutral;
   neutral.enabled = false;
-  neutral.preset.name = "Нейтральный";
+  neutral.preset.name = "Neutral";
   return neutral;
 }
 

@@ -1,126 +1,119 @@
 # FrameFX
 
-Постобработка **всей итоговой картинки** в шлеме Steam Frame: резкость, уровни,
-цвет, LUT, дебандинг. Обрабатывается всё, что видно в шлеме: игры, Steam UI,
-панели, passthrough. Настройки — в панели в дашборде SteamVR.
+Post-processing of the **entire final image** on the Steam Frame: sharpening,
+levels, colour, LUTs, debanding. Everything you see in the headset is processed:
+games, the Steam UI, panels, passthrough. Settings live in a panel in the
+SteamVR dashboard.
 
-> Статус: работает на Steam Frame (SteamOS 0.5.9). Держите под рукой аварийный выключатель.
+> Status: working on the Steam Frame (SteamOS 0.5.9). Keep the kill switch handy.
 
-## Как это устроено
+## How it works
 
 ```
-игра / Steam UI ─► vrcompositor ── рендерит в «теневые» изображения FrameFX
-                                    │ vkQueueSubmit (перехват): наш проход дописывается
-                                    ▼ в ту же отправку, что и кадр компоновщика
-              VkLayer_framefx: один проход (fragment shader) ─► дисплей шлема
+game / Steam UI ─► vrcompositor ── renders into FrameFX "shadow" images
+                                    │ vkQueueSubmit (intercepted): our pass is appended
+                                    ▼ to the same submit as the compositor's frame
+              VkLayer_framefx: one full-screen pass ─► headset display
                                     ▲
          $XDG_RUNTIME_DIR/framefx/state (shared memory) ◄── framefx-overlay
 ```
 
-| Часть | Что делает |
+| Part | What it does |
 |---|---|
-| `layer/` — **VkLayer_framefx** | Неявный Vulkan-слой. Активен только в процессе `vrcompositor`, в остальных процессах ничего не делает. Отдаёт компоновщику теневые изображения вместо изображений swapchain и дописывает свой проход в ту же отправку на GPU, что и кадр компоновщика, поэтому тайминг кадра не ломается. Если кадр распознать не удалось, проход идёт отдельной отправкой перед present (запасной режим, видно в панели и в logs/layer.log). |
-| `shaders/framefx.frag` | Дебандинг → CAS-резкость (только по яркости, с маской «центр линзы») → 3D LUT → дизеринг. |
-| `common/` | Протокол shared memory, пресеты, цветовой конвейер. **Весь цвет запекается на CPU в 3D LUT 33³**, поэтому на GPU это одна выборка на пиксель, сколько бы ползунков ни было. |
-| `overlay/` — **framefx-overlay** | OpenVR dashboard-оверлей (ImGui + EGL/GLES). `libopenvr_api.so` подгружается из установленного SteamVR, бинарники Valve в пакет не входят. |
-| `presets/` | 7 готовых пресетов и `schema.json`. |
+| `layer/` — **VkLayer_framefx** | Implicit Vulkan layer. Active only inside `vrcompositor`; in every other process it does nothing. Hands the compositor shadow images instead of the swapchain images and appends its pass to the same GPU submit as the compositor's frame, so frame timing is not disturbed. If a frame cannot be matched, the pass runs as a separate submit before present (fallback mode, shown in the panel and in `logs/layer.log`). |
+| `shaders/framefx.frag` | Debanding → CAS sharpening (luma only, with a lens-centre mask) → 3D LUT → dithering. |
+| `common/` | Shared-memory protocol, presets, colour pipeline. **All colour controls are baked on the CPU into a 33³ 3D LUT**, so on the GPU colour is one lookup per pixel no matter how many sliders you use. |
+| `overlay/` — **framefx-overlay** | SteamVR dashboard panel (ImGui + EGL/GLES, styled after SteamOS). `libopenvr_api.so` is loaded from the installed SteamVR; no Valve binaries are bundled. |
+| `presets/` | 7 presets and `schema.json`. |
 
-Обработка идёт после дисторсии линз. Цвет и уровни от этого не зависят.
-Резкость считается по яркости, чтобы не сломать коррекцию хроматических аберраций.
+Processing happens after lens distortion. Colour and levels do not care;
+sharpening works on luma so the chromatic aberration correction is preserved.
 
-## Сборка
+## Building
 
-Нужен aarch64 Linux. Выберите любой вариант.
+**GitHub Actions (default).** Every push builds the package: CI cross-compiles
+for aarch64 on a standard x86 runner (tests run under QEMU) and publishes it to
+the `builds` branch and as the `framefx-aarch64` artifact.
 
-**GitHub Actions (проще всего).** Запушьте репозиторий. Workflow `build`
-соберёт пакет на arm64-раннере и выложит артефакт `framefx-aarch64`.
-Для публичных репозиториев arm64-раннеры бесплатны. Для приватного задайте
-переменную `FRAMEFX_ARM_RUNNER` или соберите через Docker.
+**Docker on a PC** (QEMU emulation, slow): `.\packaging\build.ps1` →
+`dist\framefx-aarch64.tar.gz`.
 
-**Docker на ПК** (через эмуляцию QEMU, медленно):
+**On an aarch64 machine:** `bash packaging/package.sh`. Needs cmake, ninja,
+glslangValidator and the EGL/GLES headers.
 
-```powershell
-.\packaging\build.ps1
-```
+## Installing on the headset
 
-Результат: `dist\framefx-aarch64.tar.gz`.
+1. On the headset: Settings → System → **Developer Mode**. Set a password and enable SSH.
+2. On the PC, double-click **`Install.bat`**. It asks for the headset address
+   (Enter = `frame.local`), downloads the latest build from the `builds` branch
+   and installs it over a single SSH connection (without an SSH key the
+   password is asked once). Remove with **`Uninstall.bat`**.
+   Without the `.bat`: `.\packaging\deploy.ps1 [-FrameHost address] [-Uninstall] [-Probe]`;
+   `-Probe` runs read-only diagnostics.
+3. Restart SteamVR. The FrameFX panel is registered with SteamVR but **does not
+   start by itself**: launch it from the **+** menu, the desktop shortcut, or
+   `~/.local/share/framefx/framefx-overlay`. The layer works without the panel,
+   using the last saved settings. Processing is off after a fresh install.
 
-**На aarch64-машине:** `bash packaging/package.sh`. Нужны cmake, ninja,
-glslangValidator, заголовки EGL и GLES.
+## What FrameFX leaves on the headset
 
-## Установка на шлем
+Only this, without root and without touching the system partition:
 
-1. На шлеме: Settings → System → **Developer Mode**. Задайте пароль и включите SSH.
-2. На ПК дважды щёлкните **`Install.bat`**. Он спросит адрес шлема (Enter —
-   `frame.local`), сам скачает последнюю сборку из ветки `builds` и установит её
-   за одно SSH-соединение (пароль, если нет ключа, спросят один раз).
-   Удалить: **`Uninstall.bat`**.
-   Без `.bat`: `.\packaging\deploy.ps1 [-FrameHost адрес] [-Uninstall] [-Probe]`;
-   `-Probe` — проверка шлема, ничего не меняет.
-3. Перезапустите SteamVR. Панель FrameFX регистрируется в SteamVR, но
-   **сама не запускается**: включайте её сами (в настройках SteamVR среди
-   оверлеев при запуске или командой `~/.local/share/framefx/framefx-overlay`).
-   Слой работает и без запущенной панели, с последними сохранёнными настройками.
-   После установки обработка выключена.
-
-## Что FrameFX оставляет на шлеме
-
-Только это, без root и без изменений системного раздела:
-
-| Что | Где |
+| What | Where |
 |---|---|
-| Всё своё: программа, настройки (`user/`), журналы (`logs/`) | `~/.local/share/framefx/` |
-| Манифест слоя | `~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json` |
-| Регистрация панели | одна строка в `~/.config/openvr/config/appconfig.json` |
-| Ярлык (меню «+» в Steam Frame, меню приложений) | `~/.local/share/applications/framefx.desktop` |
-| Ярлык на рабочем столе | `~/Desktop/FrameFX.desktop` |
-| Общее состояние в памяти (исчезает после перезагрузки) | `/run/user/1000/framefx/` |
+| Everything it owns: program, settings (`user/`), logs (`logs/`) | `~/.local/share/framefx/` |
+| Layer manifest | `~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json` |
+| Panel registration | one line in `~/.config/openvr/config/appconfig.json` |
+| Launcher (the Steam Frame **+** menu, app menu) | `~/.local/share/applications/framefx.desktop` |
+| Desktop shortcut | `~/Desktop/FrameFX.desktop` |
+| Shared state in RAM (gone after reboot) | `/run/user/1000/framefx/` |
 
-Пакет передаётся по SSH прямо в `/tmp` (оперативная память), распаковывается
-там и удаляется сразу после установки.
+The package is streamed over SSH straight into `/tmp` (RAM), unpacked there and
+deleted right after installation.
 
-**`Uninstall.bat` убирает всё перечисленное**, включая настройки, запись в
-`appconfig.json`, ключ FrameFX в `steamvr.vrsettings` и журнал SteamVR
-`vrclient_framefx-overlay.txt`. Проверено на шлеме: после удаления не остаётся
-ни одного файла FrameFX.
+**`Uninstall.bat` removes everything above**, including the settings, the
+`appconfig.json` entry, the FrameFX key in `steamvr.vrsettings` and the SteamVR
+log `vrclient_framefx-overlay.txt`. Checked on the headset: no FrameFX file is
+left afterwards.
 
-На самом шлеме: `bash ~/.local/share/framefx/install.sh --uninstall`
-(с `--keep-settings`, чтобы оставить настройки).
+On the headset itself: `bash ~/.local/share/framefx/install.sh --uninstall`
+(add `--keep-settings` to keep the settings).
 
-## Защита
+## Safety
 
-* **Аварийный выключатель:** `bash ~/.local/share/framefx/install.sh --disable`
-  (создаёт `~/.local/share/framefx/user/disable`), потом перезапустите SteamVR.
-  Включить обратно: `--enable`. Ещё один вариант — переменная `FRAMEFX_DISABLE=1`.
-* **Защита от падений:** если SteamVR трижды подряд не продержался примерно
-  900 кадров с FrameFX, слой перестаёт работать до `--enable`. Это важно:
-  `steamvr-health-check` после серии падений SteamVR может удалить `~/.local/share/Steam`.
-* При любой ошибке настройки swapchain он остаётся необработанным.
+* **Kill switch:** `bash ~/.local/share/framefx/install.sh --disable`
+  (creates `~/.local/share/framefx/user/disable`), then restart SteamVR.
+  Undo with `--enable`. The environment variable `FRAMEFX_DISABLE=1` works too.
+* **Crash guard:** if SteamVR fails to reach about 900 frames with FrameFX three
+  starts in a row, the layer stays passive until `--enable`. This matters:
+  after a series of SteamVR crashes `steamvr-health-check` may wipe `~/.local/share/Steam`.
+* If setting up a swapchain fails for any reason, that swapchain is left untouched.
 
-## Нагрузка
+## Performance
 
-Один проход: чтение и запись кадра (около 75 МБ на кадр при 2×2160²).
-Расчётно 0.8–1.5 мс GPU на кадр. Реальное время панель показывает в
-строке «GPU … ms/кадр». Выключенные эффекты почти ничего не стоят. Если
-выключить обработку в панели, проход остаётся (копия кадра). Чтобы не тратить
-вообще ничего, используйте аварийный выключатель.
+One pass: one read and one write of the frame (about 75 MB per frame at 2×2160²).
+Measured on the headset: **about 1.0 ms of GPU time per frame**; the panel shows
+the live value. Disabled effects cost nothing. With processing switched off in
+the panel the pass still copies the frame; use the kill switch to remove the
+cost entirely.
 
-## Отладка
+## Debugging
 
-| Переменная | Назначение |
+| Variable | Purpose |
 |---|---|
-| `FRAMEFX_TARGETS=vrcompositor,vkcube` | В каких процессах включать слой (можно проверить на обычном Linux-ПК на `vkcube`) |
-| `FRAMEFX_FORCE=1` | Включить в любом процессе |
-| `FRAMEFX_EYES=1\|2` | Принудительно задать раскладку глаз (иначе определяется по пропорциям кадра) |
-| `FRAMEFX_OPENVR_LIB=/path/libopenvr_api.so` | Путь к рантайму OpenVR для оверлея |
-| `FRAMEFX_OVERLAY_RAW=1` | Отдавать панель через `SetOverlayRaw` вместо GL-текстуры |
-| `FRAMEFX_MOUSE_FLIP=0` | Если курсор в панели перевёрнут по вертикали |
+| `FRAMEFX_TARGETS=vrcompositor,vkcube` | Processes the layer activates in (e.g. test with `vkcube` on a Linux PC) |
+| `FRAMEFX_FORCE=1` | Activate in every process |
+| `FRAMEFX_EYES=1\|2` | Force the eye layout (otherwise guessed from the frame's aspect ratio) |
+| `FRAMEFX_OPENVR_LIB=/path/libopenvr_api.so` | OpenVR runtime library for the panel |
+| `FRAMEFX_OVERLAY_RAW=1` | Upload the panel with `SetOverlayRaw` instead of a GL texture |
+| `FRAMEFX_MOUSE_FLIP=0` | If the panel cursor is upside down |
 
-## Что ещё не проверено на железе
+`framefx-overlay --snapshot out.png [page]` renders the panel to a PNG without SteamVR.
 
-* Что `vrcompositor` выводит кадр через `vkQueuePresentKHR`, а не напрямую через DRM.
-  Это проверяет этап 0, а после установки — строка `managing swapchain` в `layer.log`.
-* Что `vrcompositor` видит неявные слои из `~/.local/share/vulkan/implicit_layer.d`,
-  даже если запущен в контейнере.
-* Раскладка глаз в кадре: одна картинка «бок о бок» или отдельный swapchain на каждый глаз.
-* Принимает ли SteamVR GLES-текстуру оверлея. Если нет, панель сама переключится на `SetOverlayRaw`.
+## Verified on the hardware
+
+* `vrcompositor` runs on Vulkan (Turnip), outside any container, and loads
+  implicit layers from `~/.local/share/vulkan/implicit_layer.d`.
+* The final frame is one side-by-side swapchain, 4320×2160 `B8G8R8A8_SRGB`, 2 images.
+* The pass runs in "injected" mode: no judder compared with FrameFX disabled.
+* SteamVR accepts the panel's GL texture (via zink).

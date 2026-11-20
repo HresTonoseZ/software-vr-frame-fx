@@ -33,7 +33,7 @@ const ImU32 kBlueCh = IM_COL32(80, 140, 255, 255);
 const float kControlW = 600.0f;  // width of the control column in a row
 const float kSidebarW = 380.0f;
 
-const char* const kPages[] = {"Главная", "Резкость и детали", "Цвет", "Уровни и тона"};
+const char* const kPages[] = {"Home", "Sharpness and detail", "Colour", "Levels and tones"};
 
 std::vector<std::string> list_files(const std::string& dir, const char* ext) {
   std::vector<std::string> out;
@@ -127,7 +127,7 @@ void Panel::load_preset(const PresetEntry& e) {
   std::string text, err;
   fxp::Preset p;
   if (!fxp::read_text_file(e.path, text) || !fxp::preset_from_json(text, p, &err)) {
-    toast_ = "Не удалось загрузить пресет: " + err;
+    toast_ = "Could not load the preset: " + err;
     toast_until_s_ = now_s_ + 4;
     return;
   }
@@ -140,7 +140,7 @@ void Panel::load_preset(const PresetEntry& e) {
 void Panel::save_user_preset() {
   const std::string dir = fxp::user_presets_dir();
   if (!fxp::make_dirs(dir)) {
-    toast_ = "Не удалось создать папку пресетов";
+    toast_ = "Could not create the presets folder";
     toast_until_s_ = now_s_ + 4;
     return;
   }
@@ -148,8 +148,8 @@ void Panel::save_user_preset() {
     const std::string path = dir + "/custom-" + std::to_string(n) + ".json";
     if (access(path.c_str(), F_OK) == 0) continue;
     fxp::Preset p = state_.preset;
-    p.name = "Свой " + std::to_string(n);
-    p.description = "Сохранено из панели";
+    p.name = "Custom " + std::to_string(n);
+    p.description = "Saved from the panel";
     if (!fxp::write_text_file_atomic(path, fxp::preset_to_json(p))) break;
     state_.preset.name = p.name;
     state_.preset_file = path;
@@ -157,11 +157,11 @@ void Panel::save_user_preset() {
     for (size_t i = 0; i < presets_.size(); ++i)
       if (presets_[i].path == path) preset_idx_ = int(i);
     save_pending_ = true;
-    toast_ = "Сохранено: " + p.name;
+    toast_ = "Saved: " + p.name;
     toast_until_s_ = now_s_ + 3;
     return;
   }
-  toast_ = "Не удалось сохранить пресет";
+  toast_ = "Could not save the preset";
   toast_until_s_ = now_s_ + 4;
 }
 
@@ -179,15 +179,15 @@ std::string Panel::status_line(bool* ok) const {
   *ok = false;
   fxp::Stats st;
   if (!shm_ || !fxp::seq_read(shm_->stats, st) || st.status == fxp::kLayerNotSeen)
-    return "Слой ещё не запускался. Перезапустите SteamVR.";
+    return "Layer not started yet. Restart SteamVR.";
   const double age_s = double(fxp::monotonic_ns() - st.update_ns) / 1e9;
-  if (st.status == fxp::kLayerPassthrough) return "Слой выключен (disable или защита от падений)";
-  if (st.status == fxp::kLayerError) return "Ошибка слоя, см. logs/layer.log";
-  if (age_s > 1.5) return "Компоновщик не выводит кадры";
+  if (st.status == fxp::kLayerPassthrough) return "Layer off (kill switch or crash guard)";
+  if (st.status == fxp::kLayerError) return "Layer error, see logs/layer.log";
+  if (age_s > 1.5) return "The compositor is not presenting frames";
   *ok = true;
   char buf[160];
-  std::snprintf(buf, sizeof(buf), "Работает · %.2f мс GPU%s", st.gpu_ms,
-                st.pass_mode == fxp::kPassSeparate ? " · запасной режим" : "");
+  std::snprintf(buf, sizeof(buf), "Running · %.2f ms GPU%s", st.gpu_ms,
+                st.pass_mode == fxp::kPassSeparate ? " · fallback mode" : "");
   return buf;
 }
 
@@ -339,7 +339,7 @@ bool Panel::preset_card(const PresetEntry& e, bool selected, float width, float 
   const bool hover = ImGui::IsItemHovered();
   dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), hover ? kCardHover : kCard, 8);
   if (selected) dl->AddRect(p, ImVec2(p.x + width, p.y + height), kAccent, 8, 0, 3.0f);
-  std::string title = e.label + (e.user ? "  ·  свой" : "");
+  std::string title = e.label + (e.user ? "  ·  custom" : "");
   draw_text(dl, fonts_.bold, ImVec2(p.x + 22, p.y + 18), selected ? IM_COL32_WHITE : kText, title.c_str());
   const std::string desc = fit_lines(fonts_.small, e.description, width - 44, 2);
   draw_text(dl, fonts_.small, ImVec2(p.x + 22, p.y + 26 + fonts_.bold->FontSize), kDim, desc.c_str(), width - 44);
@@ -396,21 +396,21 @@ void Panel::draw_sidebar(float width, float height) {
     state_.enabled = !state_.enabled;
     mark_params();
   }
-  draw_text(dl, fonts_.bold, ImVec2(o.x + pad, by + 24), kText, "Обработка");
+  draw_text(dl, fonts_.bold, ImVec2(o.x + pad, by + 24), kText, "Processing");
   draw_text(dl, fonts_.small, ImVec2(o.x + pad, by + 30 + fonts_.bold->FontSize), kDim,
-            state_.enabled ? "включена" : "выключена");
+            state_.enabled ? "on" : "off");
   toggle_switch(ImVec2(o.x + width - pad, by + 60), state_.enabled);
   advance_to(o.x, o.y + height);
 }
 
 void Panel::page_home() {
-  page_title("Главная", "Постобработка всей картинки в шлеме: игры, Steam, панели.");
-  if (toggle_row("Обработка", "Включает все эффекты. Выключено = картинка как без FrameFX.", &state_.enabled))
+  page_title("Home", "Post-processing of the whole headset image: games, Steam, panels.");
+  if (toggle_row("Processing", "Turns all effects on. Off = the image as without FrameFX.", &state_.enabled))
     mark_params();
-  if (toggle_row("Сравнение A/B", "Правый глаз показывает картинку без обработки.", &state_.bypass_right))
+  if (toggle_row("A/B comparison", "The right eye shows the unprocessed image.", &state_.bypass_right))
     mark_params();
 
-  section("Пресеты");
+  section("Presets");
   const float avail = ImGui::GetContentRegionAvail().x;
   const int cols = 3;
   const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, chh = 136.0f;
@@ -426,11 +426,11 @@ void Panel::page_home() {
   const int rows = int((presets_.size() + cols - 1) / cols);
   advance_to(start.x, start.y + rows * (chh + gap) + 16);
 
-  if (button("Сохранить как свой", true)) save_user_preset();
+  if (button("Save as custom", true)) save_user_preset();
   ImGui::SameLine(0, 16);
-  if (button("Сбросить всё", false)) {
+  if (button("Reset all", false)) {
     state_.preset = fxp::Preset{};
-    state_.preset.name = "Нейтральный";
+    state_.preset.name = "Neutral";
     state_.preset_file.clear();
     preset_idx_ = -1;
     colour_dirty_ = params_dirty_ = save_pending_ = true;
@@ -439,38 +439,38 @@ void Panel::page_home() {
 
 void Panel::page_detail() {
   fxp::Preset& p = state_.preset;
-  page_title("Резкость и детали");
-  if (slider_row("Резкость", "Контрастно-адаптивная, только по яркости", &p.sharpen.strength, 0, 1, "%.2f", 0, kAccent))
+  page_title("Sharpness and detail");
+  if (slider_row("Sharpness", "Contrast-adaptive, luma only", &p.sharpen.strength, 0, 1, "%.2f", 0, kAccent))
     mark_params();
-  if (slider_row("Только центр линзы", "Края линзы остаются мягкими", &p.sharpen.center_weight, 0, 1, "%.2f", 0,
+  if (slider_row("Lens centre only", "Keeps the lens edges soft", &p.sharpen.center_weight, 0, 1, "%.2f", 0,
                  kAccent))
     mark_params();
-  if (slider_row("Анти-ореол", "Убирает светлые обводки вокруг краёв", &p.sharpen.anti_halo, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Anti-halo", "Removes bright outlines around edges", &p.sharpen.anti_halo, 0, 1, "%.2f", 0, kAccent))
     mark_params();
-  section("Полосы на градиентах");
-  if (slider_row("Дебандинг", "Сглаживает ступеньки на небе и в тенях", &p.deband.strength, 0, 1, "%.2f", 0, kAccent))
+  section("Banding");
+  if (slider_row("Debanding", "Smooths steps in skies and shadows", &p.deband.strength, 0, 1, "%.2f", 0, kAccent))
     mark_params();
-  if (slider_row("Дизеринг", "Лёгкий шум против полос после цветокоррекции", &p.deband.dither, 0, 1, "%.2f", 0, kAccent))
+  if (slider_row("Dithering", "Fine noise against banding after colour grading", &p.deband.dither, 0, 1, "%.2f", 0, kAccent))
     mark_params();
 }
 
 void Panel::page_color() {
   fxp::Preset& p = state_.preset;
-  page_title("Цвет");
-  if (slider_row("Экспозиция", "Яркость в ступенях EV", &p.color.exposure, -2, 2, "%+.2f EV", 0, kAccent)) mark_colour();
-  if (slider_row("Контраст", nullptr, &p.color.contrast, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
-  if (slider_row("Насыщенность", nullptr, &p.color.saturation, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
-  if (slider_row("Вибранс", "Усиливает блёклые цвета, не пережигая кожу", &p.color.vibrance, -1, 1, "%+.2f", 0, kAccent))
+  page_title("Colour");
+  if (slider_row("Exposure", "Brightness in EV stops", &p.color.exposure, -2, 2, "%+.2f EV", 0, kAccent)) mark_colour();
+  if (slider_row("Contrast", nullptr, &p.color.contrast, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
+  if (slider_row("Saturation", nullptr, &p.color.saturation, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
+  if (slider_row("Vibrance", "Boosts muted colours, keeps skin tones natural", &p.color.vibrance, -1, 1, "%+.2f", 0, kAccent))
     mark_colour();
-  if (slider_row("Температура", "Влево холоднее, вправо теплее", &p.color.temperature, -1, 1, "%+.2f", 0, kWarn))
+  if (slider_row("Temperature", "Left cooler, right warmer", &p.color.temperature, -1, 1, "%+.2f", 0, kWarn))
     mark_colour();
-  if (slider_row("Оттенок", "Влево зеленее, вправо пурпурнее", &p.color.tint, -1, 1, "%+.2f", 0,
+  if (slider_row("Tint", "Left greener, right more magenta", &p.color.tint, -1, 1, "%+.2f", 0,
                  IM_COL32(200, 110, 220, 255)))
     mark_colour();
-  if (slider_row("Фильтр синего", "Мягче для глаз вечером", &p.color.blue_filter, 0, 1, "%.2f", 0, kWarn)) mark_colour();
+  if (slider_row("Blue light filter", "Easier on the eyes in the evening", &p.color.blue_filter, 0, 1, "%.2f", 0, kWarn)) mark_colour();
 
   section("3D LUT (.cube)");
-  if (chip("Нет", !p.lut)) {
+  if (chip("None", !p.lut)) {
     p.lut.reset();
     mark_colour();
   }
@@ -486,13 +486,13 @@ void Panel::page_color() {
   }
   ImGui::Dummy(ImVec2(1, 12));
   if (luts_.empty()) {
-    const std::string hint = "Положите файлы .cube в " + fxp::luts_dir();
+    const std::string hint = "Put .cube files into " + fxp::luts_dir();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 hp = ImGui::GetCursorScreenPos();
     draw_text(dl, fonts_.small, hp, kDim, hint.c_str(), ImGui::GetContentRegionAvail().x);
     advance_to(hp.x, hp.y + fonts_.small->FontSize * 2 + 8);
   }
-  if (p.lut && slider_row("Смешивание", nullptr, &p.lut->mix, 0, 1, "%.2f", 0, kAccent)) mark_colour();
+  if (p.lut && slider_row("Mix", nullptr, &p.lut->mix, 0, 1, "%.2f", 0, kAccent)) mark_colour();
   if (!applier_.lut_error().empty()) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 ep = ImGui::GetCursorScreenPos();
@@ -503,21 +503,21 @@ void Panel::page_color() {
 
 void Panel::page_tone() {
   fxp::Preset& p = state_.preset;
-  page_title("Уровни и тона");
-  if (slider_row("Точка чёрного", "Что считать чёрным", &p.levels.black, 0, 0.2f, "%.3f", 0, kAccent)) mark_colour();
-  if (slider_row("Точка белого", "Что считать белым", &p.levels.white, 0.8f, 1, "%.3f", 1, kAccent)) mark_colour();
-  if (slider_row("Гамма", "Яркость средних тонов", &p.levels.gamma, 0.5f, 2, "%.2f", 1, kAccent)) mark_colour();
+  page_title("Levels and tones");
+  if (slider_row("Black point", "What counts as black", &p.levels.black, 0, 0.2f, "%.3f", 0, kAccent)) mark_colour();
+  if (slider_row("White point", "What counts as white", &p.levels.white, 0.8f, 1, "%.3f", 1, kAccent)) mark_colour();
+  if (slider_row("Gamma", "Midtone brightness", &p.levels.gamma, 0.5f, 2, "%.2f", 1, kAccent)) mark_colour();
 
-  const char* names[3] = {"Красный", "Зелёный", "Синий"};
+  const char* names[3] = {"Red", "Green", "Blue"};
   const ImU32 fills[3] = {kRed, kGreenCh, kBlueCh};
   struct Group {
     const char* title;
     std::array<float, 3>* v;
     float lo, hi, neutral;
     const char* fmt;
-  } groups[3] = {{"Тени (lift)", &p.tone.lift, -0.25f, 0.25f, 0.0f, "%+.3f"},
-                 {"Средние тона (gamma)", &p.tone.gamma, 0.5f, 2.0f, 1.0f, "%.2f"},
-                 {"Света (gain)", &p.tone.gain, 0.5f, 2.0f, 1.0f, "%.2f"}};
+  } groups[3] = {{"Shadows (lift)", &p.tone.lift, -0.25f, 0.25f, 0.0f, "%+.3f"},
+                 {"Midtones (gamma)", &p.tone.gamma, 0.5f, 2.0f, 1.0f, "%.2f"},
+                 {"Highlights (gain)", &p.tone.gain, 0.5f, 2.0f, 1.0f, "%.2f"}};
   for (Group& g : groups) {
     section(g.title);
     ImGui::PushID(g.title);

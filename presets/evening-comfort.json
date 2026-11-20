@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Вечер / комфорт",
-  "description": "Для долгих сессий вечером: теплее, меньше синего, чуть темнее, без резкости.",
+  "name": "Evening comfort",
+  "description": "For long evening sessions: warmer, less blue, slightly darker, no sharpening.",
   "sharpen": { "strength": 0, "center_weight": 0, "anti_halo": 0 },
   "levels": { "black": 0, "white": 0.92, "gamma": 1 },
   "color": { "exposure": -0.25, "contrast": -0.05, "saturation": -0.05, "vibrance": 0, "temperature": 0.3, "tint": 0, "blue_filter": 0.4 },

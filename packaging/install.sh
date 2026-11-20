@@ -85,8 +85,8 @@ write_launchers() {
 [Desktop Entry]
 Type=Application
 Name=FrameFX
-GenericName=Постобработка картинки
-Comment=Резкость, уровни и цвет всей картинки в шлеме
+GenericName=Image post-processing
+Comment=Sharpness, levels and colour for the whole headset image
 Exec=$DATA/framefx-overlay
 Icon=$DATA/icon.png
 Terminal=false
@@ -119,12 +119,12 @@ uninstall() {
   rm -f "$STEAM_LOG"
   if [ "$keep_settings" = 1 ] && [ -d "$USER_DIR" ]; then
     find "$DATA" -mindepth 1 -maxdepth 1 ! -name user -exec rm -rf {} +
-    echo "FrameFX удалён. Настройки оставлены в $USER_DIR."
+    echo "FrameFX removed. Settings kept in $USER_DIR."
   else
     rm -rf "$DATA"
-    echo "FrameFX удалён полностью."
+    echo "FrameFX removed completely."
   fi
-  echo "Перезапустите SteamVR."
+  echo "Restart SteamVR."
 }
 
 case "${1:-}" in
@@ -135,12 +135,12 @@ case "${1:-}" in
   --disable)
     mkdir -p "$USER_DIR"
     touch "$USER_DIR/disable"
-    echo "Слой выключен. Перезапустите SteamVR."
+    echo "Layer disabled. Restart SteamVR."
     exit 0
     ;;
   --enable)
     rm -f "$USER_DIR/disable" "$LOGS/crashguard"
-    echo "Слой включён, защита от падений сброшена. Перезапустите SteamVR."
+    echo "Layer enabled, crash guard reset. Restart SteamVR."
     exit 0
     ;;
   "") ;;
@@ -151,10 +151,10 @@ case "${1:-}" in
 esac
 
 if [ "$(uname -m)" != "aarch64" ]; then
-  echo "Внимание: это не aarch64 ($(uname -m)). Пакет собран для Steam Frame." >&2
+  echo "Warning: this is not aarch64 ($(uname -m)). The package is built for the Steam Frame." >&2
 fi
 for f in framefx-overlay libVkLayer_framefx.so VkLayer_framefx.json.in framefx.vrmanifest icon.png; do
-  [ -f "$SRC/$f" ] || { echo "В пакете нет $f" >&2; exit 1; }
+  [ -f "$SRC/$f" ] || { echo "The package is missing $f" >&2; exit 1; }
 done
 
 stop_overlay
@@ -188,6 +188,6 @@ else
 fi
 
 echo
-echo "FrameFX установлен: $DATA"
-[ "$REGISTERED" = 1 ] || echo "SteamVR не запущен: панель зарегистрируется при следующей установке или командой $DATA/framefx-overlay --install"
-echo "Перезапустите SteamVR. Удалить всё: bash $DATA/install.sh --uninstall"
+echo "FrameFX installed: $DATA"
+[ "$REGISTERED" = 1 ] || echo "SteamVR is not running: the panel will be registered on the next install, or run $DATA/framefx-overlay --install"
+echo "Restart SteamVR. Remove everything: bash $DATA/install.sh --uninstall"

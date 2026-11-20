@@ -15,7 +15,7 @@ struct LutRef {
 };
 
 struct Preset {
-  std::string name = "Без имени";
+  std::string name = "Untitled";
   std::string description;
 
   struct {

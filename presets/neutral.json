@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Нейтральный",
-  "description": "Все эффекты выключены. База для своих пресетов и для A/B-сравнения.",
+  "name": "Neutral",
+  "description": "All effects off. A base for your own presets and for A/B comparison.",
   "sharpen": { "strength": 0, "center_weight": 0, "anti_halo": 0 },
   "levels": { "black": 0, "white": 1, "gamma": 1 },
   "color": { "exposure": 0, "contrast": 0, "saturation": 0, "vibrance": 0, "temperature": 0, "tint": 0, "blue_filter": 0 },

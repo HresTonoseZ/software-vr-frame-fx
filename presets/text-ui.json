@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Текст и интерфейс",
-  "description": "Для рабочего стола, браузера, кокпитов и мелкого текста: сильная резкость только в центре, без изменения цвета.",
+  "name": "Text and UI",
+  "description": "For the desktop, browsers, cockpits and small text: strong sharpening in the centre only, colours untouched.",
   "sharpen": { "strength": 0.75, "center_weight": 0.85, "anti_halo": 0.6 },
   "levels": { "black": 0, "white": 1, "gamma": 1 },
   "color": { "exposure": 0, "contrast": 0.05, "saturation": 0, "vibrance": 0, "temperature": 0, "tint": 0, "blue_filter": 0 },

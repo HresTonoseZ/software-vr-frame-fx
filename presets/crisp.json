@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "name": "Чёткий",
-  "description": "Универсальный: заметная резкость в центре линзы, лёгкий контраст. Хорош для стриминга с ПК, где кодек мылит картинку.",
+  "name": "Crisp",
+  "description": "All-round: noticeable sharpening in the lens centre and a little contrast. Good for PC streaming, where the codec softens the image.",
   "sharpen": { "strength": 0.5, "center_weight": 0.6, "anti_halo": 0.4 },
   "levels": { "black": 0.01, "white": 1, "gamma": 1 },
   "color": { "exposure": 0, "contrast": 0.08, "saturation": 0.03, "vibrance": 0.08, "temperature": 0, "tint": 0, "blue_filter": 0 },
