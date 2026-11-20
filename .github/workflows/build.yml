@@ -7,21 +7,22 @@ on:
 
 jobs:
   aarch64:
-    # Native arm64 runner (free for public repositories). For a private repo
-    # without arm runners, set the repository variable FRAMEFX_ARM_RUNNER, or
-    # build locally with packaging/build.ps1 (Docker).
-    runs-on: ${{ vars.FRAMEFX_ARM_RUNNER || 'ubuntu-24.04-arm' }}
+    # Cross-compiles on a standard x86 runner (works for private repositories,
+    # unlike the hosted arm64 runners); tests run under qemu-user.
+    runs-on: ubuntu-latest
     container: debian:bookworm  # glibc 2.36 for compatibility with SteamOS
     steps:
       - name: Install toolchain
         run: |
+          dpkg --add-architecture arm64
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build git ca-certificates xz-utils python3 \
-            glslang-tools libegl-dev libgles-dev
+            glslang-tools crossbuild-essential-arm64 qemu-user-static \
+            libegl-dev:arm64 libgles-dev:arm64
       - uses: actions/checkout@v4
       - name: Build, test, package
-        run: bash packaging/package.sh
+        run: TOOLCHAIN=cmake/aarch64-linux-gnu.cmake bash packaging/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: framefx-aarch64
