@@ -91,6 +91,7 @@ GenericName=Image post-processing
 Comment=Sharpness, levels and colour for the whole headset image
 Exec=$DATA/framefx-panel
 Icon=$DATA/icon.png
+StartupWMClass=FrameFX
 Terminal=false
 Categories=Utility;Graphics;
 StartupNotify=false

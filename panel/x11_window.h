@@ -23,6 +23,13 @@ class X11Window {
 
   int width() const { return w_; }
   int height() const { return h_; }
+  unsigned long id() const { return win_; }
+
+  // Steam app id that gamescope assigned to this window (STEAM_GAME), 0 if none.
+  unsigned long steam_app_id() const;
+
+  // Brings an already open FrameFX window to the front. Returns false if it is gone.
+  static bool raise(unsigned long window_id);
 
  private:
   void* dpy_ = nullptr;  // Display*

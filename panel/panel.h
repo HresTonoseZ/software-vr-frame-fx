@@ -1,6 +1,7 @@
 // The FrameFX settings panel (Dear ImGui, styled after the Steam Frame UI).
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,12 @@ struct UiFonts {
 
 class Panel {
  public:
+  enum class Feedback { Hover, Click, Step };
+
   Panel(framefx::Shm* shm, const UiFonts& fonts);
+
+  // Called for controller haptics: hovering a control, clicking, slider steps.
+  void set_feedback(std::function<void(Feedback)> f) { feedback_ = std::move(f); }
 
   // Builds the ImGui frame. Call between ImGui::NewFrame() and ImGui::Render().
   void draw();
@@ -60,6 +66,11 @@ class Panel {
   void section(const char* title);
   void note(const char* text);
   void toggle_switch(ImVec2 right_centre, bool on);
+  // Bookkeeping after each interactive item: hover changes and clicks feed haptics.
+  bool interact(bool pressed);
+  void feedback(Feedback f) {
+    if (feedback_) feedback_(f);
+  }
 
   // Presets.
   void reload_presets();
@@ -87,6 +98,11 @@ class Panel {
   bool naming_open_ = false;  // the popup still has to be opened this frame
   char name_buf_[64] = {};
   int page_ = 0;
+
+  std::function<void(Feedback)> feedback_;
+  unsigned hovered_now_ = 0, hovered_last_ = 0;  // ImGuiID of the hovered control
+  unsigned step_slider_ = 0;                     // slider being dragged
+  int step_bucket_ = -1;                         // its last 1/20 step
 
   bool colour_dirty_ = true;
   bool params_dirty_ = true;

@@ -22,6 +22,7 @@
 #include "apply.h"
 #include "framefx_shm.h"
 #include "gl_context.h"
+#include "haptics.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "panel.h"
@@ -39,13 +40,36 @@ double now_s() {
   return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-// One running panel per user.
-bool take_instance_lock() {
+std::string runtime_dir() {
   const char* rt = std::getenv("XDG_RUNTIME_DIR");
   const std::string dir = (rt && *rt) ? std::string(rt) + "/framefx" : "/tmp/framefx-" + std::to_string(getuid());
   framefx::make_dirs(dir);
-  const int fd = open((dir + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  return dir;
+}
+
+// One running panel per user.
+bool take_instance_lock() {
+  const int fd = open((runtime_dir() + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;  // fd stays open for the process lifetime
+}
+
+// The open window's X id, so a second launch brings it to the front.
+std::string window_file() { return runtime_dir() + "/panel.window"; }
+
+void remember_window(unsigned long id) {
+  if (FILE* f = std::fopen(window_file().c_str(), "w")) {
+    std::fprintf(f, "%lu\n", id);
+    std::fclose(f);
+  }
+}
+
+void raise_running_window() {
+  unsigned long id = 0;
+  if (FILE* f = std::fopen(window_file().c_str(), "r")) {
+    if (std::fscanf(f, "%lu", &id) != 1) id = 0;
+    std::fclose(f);
+  }
+  if (!id || !X11Window::raise(id)) std::fprintf(stderr, "[framefx] the panel is already open\n");
 }
 
 std::string first_readable(const std::vector<std::string>& paths) {
@@ -145,13 +169,26 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
 
 int run_window(framefx::Shm* shm) {
   if (!take_instance_lock()) {
-    std::fprintf(stderr, "[framefx] the panel is already open\n");
+    raise_running_window();
     return 0;
   }
   X11Window win;
   if (!win.open(kWidth, kHeight, "FrameFX")) return 1;
+  remember_window(win.id());
   UiFonts fonts = setup_imgui(win.width(), win.height());
   Panel panel(shm, fonts);
+
+  Haptics haptics([&win]() -> unsigned long {
+    if (const unsigned long id = win.steam_app_id()) return id;
+    const char* env = std::getenv("SteamGameId");  // set by Steam for shortcuts it launches
+    return env ? std::strtoul(env, nullptr, 10) : 0;
+  });
+  panel.set_feedback([&haptics](Panel::Feedback f) {
+    const Haptics::Kind k = f == Panel::Feedback::Click  ? Haptics::Kind::Click
+                            : f == Panel::Feedback::Step ? Haptics::Kind::Step
+                                                         : Haptics::Kind::Hover;
+    haptics.play(k, now_s());
+  });
 
   int redraw_frames = 3;
   double last = now_s();
@@ -160,6 +197,7 @@ int run_window(framefx::Shm* shm) {
     if (!win.pump(ImGui::GetIO(), &input)) break;
     if (input) redraw_frames = 3;  // ImGui needs a few frames to settle after input
     const double t = now_s();
+    haptics.pump(t);
     if (panel.tick(t)) redraw_frames = std::max(redraw_frames, 1);
     if (redraw_frames > 0) {
       render(panel, win.width(), win.height(), float(std::max(1e-3, t - last)));
@@ -171,6 +209,7 @@ int run_window(framefx::Shm* shm) {
     }
   }
 
+  unlink(window_file().c_str());
   ImGui_ImplOpenGL3_Shutdown();
   ImGui::DestroyContext();
   win.close();

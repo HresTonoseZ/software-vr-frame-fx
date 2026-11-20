@@ -326,7 +326,7 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
   const float val_w = 120.0f;
   const float tx0 = x1 - control_w, tx1 = x1 - val_w - 20, ty = p.y + h * 0.5f, span = tx1 - tx0;
   ImGui::SetCursorScreenPos(ImVec2(tx0 - 20, p.y));
-  ImGui::InvisibleButton("##slider", ImVec2(span + 40, h));
+  interact(ImGui::InvisibleButton("##slider", ImVec2(span + 40, h)));
   bool changed = false;
   if (ImGui::IsItemActive()) {
     const float t = std::clamp((ImGui::GetIO().MousePos.x - tx0) / span, 0.0f, 1.0f);
@@ -334,6 +334,15 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
     if (nv != *v) {
       *v = nv;
       changed = true;
+    }
+    // A light tick every 1/20 of the range while dragging.
+    const int bucket = int(t * 20.0f + 0.5f);
+    if (step_slider_ != ImGui::GetItemID()) {
+      step_slider_ = ImGui::GetItemID();
+      step_bucket_ = bucket;
+    } else if (bucket != step_bucket_) {
+      step_bucket_ = bucket;
+      feedback(Feedback::Step);
     }
   }
   const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
@@ -369,8 +378,7 @@ bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
   const float h = row_height(fonts_.regular, fonts_.small, desc, desc_w);
   const float x1 = p.x + w;
 
-  ImGui::InvisibleButton("##row", ImVec2(w, h));
-  const bool clicked = ImGui::IsItemClicked();
+  const bool clicked = interact(ImGui::InvisibleButton("##row", ImVec2(w, h)));
   if (clicked) *v = !*v;
   if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(x1, p.y + h), IM_COL32(255, 255, 255, 5), 6);
 
@@ -390,8 +398,7 @@ bool Panel::nav_item(const char* label, bool selected, float width) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float h = 68.0f;
-  ImGui::InvisibleButton("##nav", ImVec2(width, h));
-  const bool clicked = ImGui::IsItemClicked();
+  const bool clicked = interact(ImGui::InvisibleButton("##nav", ImVec2(width, h)));
   if (selected || ImGui::IsItemHovered())
     dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), selected ? kCard : IM_COL32(255, 255, 255, 6), 6);
   if (selected) dl->AddRectFilled(ImVec2(p.x, p.y + 14), ImVec2(p.x + 5, p.y + h - 14), kAccent, 3);
@@ -408,8 +415,7 @@ bool Panel::button(const char* label, bool primary, float width) {
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const ImVec2 ts = text_size(fonts_.bold, label);
   const float w = width > 0 ? width : ts.x + 64, h = 60.0f;
-  ImGui::InvisibleButton("##btn", ImVec2(w, h));
-  const bool clicked = ImGui::IsItemClicked();
+  const bool clicked = interact(ImGui::InvisibleButton("##btn", ImVec2(w, h)));
   const bool hover = ImGui::IsItemHovered();
   dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), primary ? (hover ? kAccentHover : kAccent) : (hover ? kButtonHover : kButton), 6);
   draw_text(dl, fonts_.bold, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
@@ -421,8 +427,7 @@ bool Panel::preset_card(const PresetEntry& e, bool selected, float width, float 
   ImGui::PushID(e.path.c_str());
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  ImGui::InvisibleButton("##card", ImVec2(width, height));
-  const bool clicked = ImGui::IsItemClicked();
+  const bool clicked = interact(ImGui::InvisibleButton("##card", ImVec2(width, height)));
   dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), ImGui::IsItemHovered() ? kCardHover : kCard, 8);
   if (selected) dl->AddRect(p, ImVec2(p.x + width, p.y + height), kAccent, 8, 0, 3.0f);
   const std::string title = fit_lines(fonts_.bold, e.preset.name, width - 44 - (selected && modified() ? 120 : 0), 1);
@@ -491,8 +496,7 @@ void Panel::draw_sidebar(float width, float height) {
   const float by = o.y + height - 120;
   dl->AddLine(ImVec2(o.x + pad, by), ImVec2(o.x + width - pad, by), kLine, 1.0f);
   ImGui::SetCursorScreenPos(ImVec2(o.x + pad, by + 12));
-  ImGui::InvisibleButton("##master", ImVec2(inner, 96));
-  if (ImGui::IsItemClicked()) {
+  if (interact(ImGui::InvisibleButton("##master", ImVec2(inner, 96)))) {
     state_.enabled = !state_.enabled;
     mark_params();
   }
@@ -539,10 +543,10 @@ void Panel::preset_actions() {
       const char* label = "Confirm delete";
       const ImVec2 ts = text_size(fonts_.bold, label);
       const float w = ts.x + 64, h = 60.0f;
-      ImGui::InvisibleButton("##confirm", ImVec2(w, h));
+      const bool confirmed = interact(ImGui::InvisibleButton("##confirm", ImVec2(w, h)));
       dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kDanger, 6);
       draw_text(dl, fonts_.bold, ImVec2(p.x + 32, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
-      if (ImGui::IsItemClicked()) delete_current();
+      if (confirmed) delete_current();
     } else if (button("Delete", false)) {
       confirm_delete_until_s_ = now_s_ + 4.0;
     }
@@ -633,6 +637,7 @@ void Panel::page_tone() {
 
 void Panel::draw() {
   ImGuiIO& io = ImGui::GetIO();
+  hovered_now_ = 0;
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(io.DisplaySize);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -674,6 +679,17 @@ void Panel::draw() {
   ImGui::End();
   ImGui::PopStyleColor();
   ImGui::PopStyleVar(2);
+
+  // A tick when the pointer moves onto a different control.
+  if (hovered_now_ && hovered_now_ != hovered_last_) feedback(Feedback::Hover);
+  hovered_last_ = hovered_now_;
+  if (!ImGui::IsAnyItemActive()) step_slider_ = 0;
+}
+
+bool Panel::interact(bool pressed) {
+  if (ImGui::IsItemHovered()) hovered_now_ = ImGui::GetItemID();
+  if (pressed) feedback(Feedback::Click);
+  return pressed;
 }
 
 // ------------------------------------------------------------------ tick --

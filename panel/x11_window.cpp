@@ -2,13 +2,16 @@
 
 #include <EGL/eglext.h>
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <sys/select.h>
 
 #include <cfloat>
 #include <clocale>
 #include <cstdio>
+#include <vector>
 
 #include "imgui.h"
 
@@ -43,6 +46,47 @@ ImGuiKey to_imgui_key(KeySym k) {
     case XK_y: case XK_Y: return ImGuiKey_Y;
     case XK_z: case XK_Z: return ImGuiKey_Z;
     default: return ImGuiKey_None;
+  }
+}
+
+// 64x64 window icon matching icon.png (three sliders), as _NET_WM_ICON ARGB data.
+void set_icon(Display* dpy, Window win) {
+  const int n = 64;
+  std::vector<unsigned long> data(2 + n * n, 0xff17191eUL);
+  data[0] = n;
+  data[1] = n;
+  const unsigned long colours[3] = {0xff5dcaa5UL, 0xff85b7ebUL, 0xffef9f27UL};
+  const int rows[3] = {17, 32, 47}, knobs[3] = {14, 36, 18};
+  auto put = [&](int x, int y, unsigned long c) {
+    if (x >= 0 && y >= 0 && x < n && y < n) data[2 + size_t(y) * n + x] = c;
+  };
+  for (int i = 0; i < 3; ++i) {
+    for (int x = 12; x <= 52; ++x)
+      for (int dy = -2; dy <= 2; ++dy) put(x, rows[i] + dy, colours[i]);
+    for (int dy = -5; dy <= 5; ++dy)
+      for (int dx = -5; dx <= 5; ++dx)
+        if (dx * dx + dy * dy <= 25) put(knobs[i] + dx, rows[i] + dy, 0xffffffffUL);
+  }
+  const Atom icon = XInternAtom(dpy, "_NET_WM_ICON", False);
+  XChangeProperty(dpy, win, icon, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(data.data()),
+                  int(data.size()));
+}
+
+// Under gamescope (the Steam Frame panels) SteamVR draws its own pointer dot,
+// so the X cursor is hidden; on a normal desktop the standard arrow is used.
+void set_cursor(Display* dpy, Window win) {
+  if (XInternAtom(dpy, "GAMESCOPE_FOCUSED_APP", True) != None) {
+    char empty[1] = {0};
+    Pixmap blank = XCreateBitmapFromData(dpy, win, empty, 1, 1);
+    XColor black{};
+    Cursor c = XCreatePixmapCursor(dpy, blank, blank, &black, &black, 0, 0);
+    XDefineCursor(dpy, win, c);
+    XFreeCursor(dpy, c);
+    XFreePixmap(dpy, blank);
+  } else {
+    Cursor c = XCreateFontCursor(dpy, XC_left_ptr);
+    XDefineCursor(dpy, win, c);
+    XFreeCursor(dpy, c);
   }
 }
 
@@ -111,6 +155,14 @@ bool X11Window::open(int width, int height, const char* title) {
   Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(dpy, win_, &wm_delete, 1);
   wm_delete_ = wm_delete;
+  XSizeHints* size = XAllocSizeHints();
+  size->flags = PMinSize;
+  size->min_width = 900;
+  size->min_height = 600;
+  XSetWMNormalHints(dpy, win_, size);
+  XFree(size);
+  set_icon(dpy, win_);
+  set_cursor(dpy, win_);
   XMapWindow(dpy, win_);
   w_ = width;
   h_ = height;
@@ -235,6 +287,46 @@ void X11Window::wait(int timeout_ms) {
 }
 
 void X11Window::swap() { eglSwapBuffers(egl_dpy_, egl_surf_); }
+
+unsigned long X11Window::steam_app_id() const {
+  Display* dpy = static_cast<Display*>(dpy_);
+  const Atom prop = XInternAtom(dpy, "STEAM_GAME", True);
+  if (prop == None) return 0;
+  Atom type = None;
+  int format = 0;
+  unsigned long count = 0, after = 0;
+  unsigned char* data = nullptr;
+  unsigned long id = 0;
+  if (XGetWindowProperty(dpy, win_, prop, 0, 1, False, XA_CARDINAL, &type, &format, &count, &after, &data) ==
+          Success &&
+      data && count == 1 && format == 32)
+    id = *reinterpret_cast<unsigned long*>(data);
+  if (data) XFree(data);
+  return id;
+}
+
+bool X11Window::raise(unsigned long window_id) {
+  Display* dpy = XOpenDisplay(nullptr);
+  if (!dpy) return false;
+  XWindowAttributes attr{};
+  // A stale id makes XGetWindowAttributes fail; ignore the X error it reports.
+  XErrorHandler old = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
+  const bool alive = XGetWindowAttributes(dpy, Window(window_id), &attr) != 0;
+  if (alive) {
+    XEvent e{};
+    e.xclient.type = ClientMessage;
+    e.xclient.window = Window(window_id);
+    e.xclient.message_type = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = 1;  // request from a normal application
+    XSendEvent(dpy, DefaultRootWindow(dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+    XMapRaised(dpy, Window(window_id));
+    XSync(dpy, False);
+  }
+  XSetErrorHandler(old);
+  XCloseDisplay(dpy);
+  return alive;
+}
 
 void X11Window::close() {
   if (egl_dpy_ != EGL_NO_DISPLAY) {

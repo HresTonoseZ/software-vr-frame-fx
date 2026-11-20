@@ -75,7 +75,14 @@ if(FRAMEFX_BUILD_PANEL)
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.5
     GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(imgui)
+  # OpenVR headers only, for controller haptics; the runtime library comes from
+  # the installed SteamVR and is loaded at runtime (panel/openvr_loader.cpp).
+  FetchContent_Declare(openvr
+    GIT_REPOSITORY https://github.com/ValveSoftware/openvr.git
+    GIT_TAG v2.5.1
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR headers-only)
+  FetchContent_MakeAvailable(imgui openvr)
 
   find_package(X11 REQUIRED)
   find_library(EGL_LIB EGL REQUIRED)
@@ -87,15 +94,18 @@ if(FRAMEFX_BUILD_PANEL)
     panel/x11_window.cpp
     panel/gl_context.cpp
     panel/png_write.cpp
+    panel/haptics.cpp
+    panel/openvr_loader.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
-  target_include_directories(framefx-panel PRIVATE panel ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${X11_INCLUDE_DIR})
+  target_include_directories(framefx-panel PRIVATE panel ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${X11_INCLUDE_DIR}
+    ${openvr_SOURCE_DIR}/headers)
   # EGL_NO_X11: keep Xlib's macros out of every file that includes EGL.
   target_compile_definitions(framefx-panel PRIVATE IMGUI_IMPL_OPENGL_ES3 EGL_NO_X11)
-  target_link_libraries(framefx-panel PRIVATE framefx_core ${X11_LIBRARIES} ${EGL_LIB} ${GLES_LIB})
+  target_link_libraries(framefx-panel PRIVATE framefx_core ${X11_LIBRARIES} ${EGL_LIB} ${GLES_LIB} ${CMAKE_DL_LIBS})
   target_link_options(framefx-panel PRIVATE -static-libstdc++ -static-libgcc)
 
   install(TARGETS framefx-panel RUNTIME DESTINATION .)
