@@ -58,7 +58,6 @@ class Panel {
   // Steam-style widgets. Each returns true when the value changed / was clicked.
   bool slider_row(const char* label, const char* desc, float* v, const framefx::Range& r, const char* fmt,
                   ImU32 fill);
-  bool toggle_row(const char* label, const char* desc, bool* v);
   bool nav_item(const char* label, bool selected, float width);
   bool button(const char* label, bool primary, float width = 0);
   bool preset_card(const PresetEntry& e, bool selected, float width, float height);

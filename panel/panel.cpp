@@ -370,30 +370,6 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
   return changed;
 }
 
-bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
-  ImGui::PushID(label);
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float w = ImGui::GetContentRegionAvail().x;
-  const float desc_w = w - 140;
-  const float h = row_height(fonts_.regular, fonts_.small, desc, desc_w);
-  const float x1 = p.x + w;
-
-  const bool clicked = interact(ImGui::InvisibleButton("##row", ImVec2(w, h)));
-  if (clicked) *v = !*v;
-  if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(x1, p.y + h), IM_COL32(255, 255, 255, 5), 6);
-
-  const float ly = p.y + (desc ? 16.0f : (h - fonts_.regular->FontSize) * 0.5f);
-  draw_text(dl, fonts_.regular, ImVec2(p.x, ly), kText, label);
-  if (desc) draw_text(dl, fonts_.small, ImVec2(p.x, ly + fonts_.regular->FontSize + 6), kDim, desc, desc_w);
-  toggle_switch(ImVec2(x1, p.y + h * 0.5f), *v);
-
-  dl->AddLine(ImVec2(p.x, p.y + h - 0.5f), ImVec2(x1, p.y + h - 0.5f), kLine, 1.0f);
-  advance_to(p.x, p.y + h);
-  ImGui::PopID();
-  return clicked;
-}
-
 bool Panel::nav_item(const char* label, bool selected, float width) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -555,11 +531,7 @@ void Panel::preset_actions() {
 }
 
 void Panel::page_home() {
-  page_title("Home", "Post-processing of the whole headset image: games, Steam, panels.");
-  if (toggle_row("Processing", "Turns all effects on. Off = the image as without FrameFX.", &state_.enabled))
-    mark_params();
-  if (toggle_row("A/B comparison", "The right eye shows the unprocessed image.", &state_.bypass_right)) mark_params();
-
+  page_title("Home");
   section("Built-in presets");
   preset_grid(false);
 

@@ -123,9 +123,17 @@ bool load_steamvr_pointer(std::vector<unsigned>& argb, unsigned* w, unsigned* h)
 // SteamVR overlay cursor, and an empty cursor hides the laser dot entirely, so
 // the window uses SteamVR's own pointer image. On a desktop: the standard arrow.
 bool set_steamvr_cursor(Display* dpy, Window win) {
-  std::vector<unsigned> argb;
-  unsigned w = 0, h = 0;
-  if (!load_steamvr_pointer(argb, &w, &h)) return false;
+  std::vector<unsigned> img_px;
+  unsigned iw = 0, ih = 0;
+  if (!load_steamvr_pointer(img_px, &iw, &ih)) return false;
+  // SteamVR draws its pointer 0.0225 m wide (x cursorScale, default 1); gamescope
+  // shows the X cursor 0.03 m wide. Pad the image so the dot comes out the same size.
+  constexpr float kSteamVRPointerM = 0.0225f, kGamescopeCursorM = 0.03f;
+  const unsigned w = unsigned(float(iw) * kGamescopeCursorM / kSteamVRPointerM + 0.5f);
+  const unsigned h = unsigned(float(ih) * kGamescopeCursorM / kSteamVRPointerM + 0.5f);
+  std::vector<unsigned> argb(size_t(w) * h, 0);
+  for (unsigned y = 0; y < ih; ++y)
+    std::copy_n(&img_px[size_t(y) * iw], iw, &argb[size_t(y + (h - ih) / 2) * w + (w - iw) / 2]);
   void* xc = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL);
   if (!xc) return false;
   auto create = reinterpret_cast<XcursorImg* (*)(int, int)>(dlsym(xc, "XcursorImageCreate"));
