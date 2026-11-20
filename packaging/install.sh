@@ -158,7 +158,8 @@ for f in framefx-overlay libVkLayer_framefx.so VkLayer_framefx.json.in framefx.v
 done
 
 stop_overlay
-mkdir -p "$DATA" "$USER_DIR/presets" "$USER_DIR/luts" "$USER_DIR/shaders" "$LOGS" "$(dirname "$LAYER_JSON")"
+mkdir -p "$DATA" "$USER_DIR/presets" "$USER_DIR/luts" "$LOGS" "$(dirname "$LAYER_JSON")"
+rm -rf "$USER_DIR/shaders"  # custom shaders were removed in 0.3
 
 # Migrate settings from the old layout once.
 if [ -d "$LEGACY_CONF" ]; then
@@ -171,14 +172,8 @@ rm -rf "$LEGACY_STATE"
 find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
 install -m 755 "$SRC/framefx-overlay" "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
 install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/framefx.vrmanifest" "$SRC/icon.png" "$DATA/"
-mkdir -p "$DATA/presets" "$DATA/shader-examples"
+mkdir -p "$DATA/presets"
 install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
-if compgen -G "$SRC/shader-examples/*.glsl" >/dev/null; then
-  install -m 644 "$SRC"/shader-examples/*.glsl "$DATA/shader-examples/"
-  # Seed the user's shader folder once; never overwrite their files.
-  compgen -G "$USER_DIR/shaders/*.glsl" >/dev/null || cp -n "$SRC"/shader-examples/*.glsl "$USER_DIR/shaders/"
-fi
-[ -f "$SRC/custom-shaders.md" ] && install -m 644 "$SRC/custom-shaders.md" "$DATA/"
 
 # Absolute library path: a relative one is resolved differently by loaders.
 sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"

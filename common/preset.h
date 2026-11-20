@@ -2,10 +2,8 @@
 #pragma once
 
 #include <array>
-#include <map>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "framefx_shm.h"
 
@@ -14,13 +12,6 @@ namespace framefx {
 struct LutRef {
   std::string file;  // relative to the luts directory, *.cube
   float mix = 1.0f;
-};
-
-// One custom shader in the chain (see docs/custom-shaders.md).
-struct UserShaderState {
-  std::string file;  // *.glsl in the shaders directory
-  bool enabled = true;
-  std::map<std::string, float> params;  // missing -> the shader's default
 };
 
 struct Preset {
@@ -46,8 +37,6 @@ struct Preset {
     float strength = 0, dither = 0;
   } deband;
   std::optional<LutRef> lut;
-  std::vector<UserShaderState> shaders;  // run in this order
-  bool shaders_specified = false;        // the JSON had a "shaders" key
 };
 
 // Everything the overlay persists between runs (~/.local/share/framefx/user/current.json).
@@ -78,7 +67,6 @@ std::string data_dir();          // ~/.local/share/framefx (program files)
 std::string config_dir();        // .../framefx/user (settings, survives updates)
 std::string user_presets_dir();  // .../framefx/user/presets
 std::string luts_dir();          // .../framefx/user/luts
-std::string shaders_dir();       // .../framefx/user/shaders
 std::string state_file();        // .../framefx/user/current.json
 std::string kill_switch_file();  // .../framefx/user/disable
 std::string log_dir();           // .../framefx/logs

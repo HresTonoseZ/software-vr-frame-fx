@@ -2,13 +2,16 @@ name: build
 
 on:
   push:
+    branches-ignore: [builds]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write  # to publish the package to the `builds` branch
+
 jobs:
   aarch64:
-    # Cross-compiles on a standard x86 runner (works for private repositories,
-    # unlike the hosted arm64 runners); tests run under qemu-user.
+    # Cross-compiles on a standard x86 runner; tests run under qemu-user.
     runs-on: ubuntu-latest
     container: debian:bookworm  # glibc 2.36 for compatibility with SteamOS
     steps:
@@ -28,3 +31,20 @@ jobs:
           name: framefx-aarch64
           path: dist/framefx-aarch64.tar.gz
           if-no-files-found: error
+      # The latest package of main also goes to the `builds` branch (one commit,
+      # replaced each time) so it can be fetched with plain git.
+      - name: Publish to the builds branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir /tmp/pub && cd /tmp/pub
+          cp "$GITHUB_WORKSPACE/dist/framefx-aarch64.tar.gz" .
+          echo "${GITHUB_SHA}" > COMMIT
+          git init -q -b builds
+          git config user.name "framefx-ci"
+          git config user.email "framefx-ci@users.noreply.github.com"
+          git add framefx-aarch64.tar.gz COMMIT
+          git commit -q -m "framefx-aarch64 for ${GITHUB_SHA}"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" builds

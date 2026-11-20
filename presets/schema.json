@@ -64,24 +64,6 @@
         "dither": { "type": "number", "minimum": 0, "maximum": 1, "description": "Дизеринг на выходе против полос после грейдинга." }
       }
     },
-    "shaders": {
-      "type": "array",
-      "description": "Свои шейдеры (docs/custom-shaders.md) в порядке выполнения. Если ключа нет, пресет не трогает текущие свои шейдеры.",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["file"],
-        "properties": {
-          "file": { "type": "string", "pattern": "^[^/]+\\.glsl$", "description": "Файл в ~/.local/share/framefx/user/shaders/." },
-          "enabled": { "type": "boolean" },
-          "params": {
-            "type": "object",
-            "description": "Значения параметров по их именам из @param.",
-            "additionalProperties": { "type": "number" }
-          }
-        }
-      }
-    },
     "lut": {
       "type": ["object", "null"],
       "additionalProperties": false,

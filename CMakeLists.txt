@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(framefx VERSION 0.1.0 LANGUAGES C CXX)
+project(framefx VERSION 0.3.0 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
 option(FRAMEFX_BUILD_OVERLAY "Build the SteamVR dashboard overlay" ON)
@@ -22,22 +22,12 @@ FetchContent_Declare(json
 FetchContent_MakeAvailable(json)
 
 # ---------------------------------------------------------------- core --
-# shaders/framefx.frag doubles as the template for custom shader chains:
-# embed its text so the overlay can splice user code into it.
-set(GEN_DIR ${CMAKE_BINARY_DIR}/gen)
-file(READ ${CMAKE_SOURCE_DIR}/shaders/framefx.frag FX_FRAG_SRC)
-file(WRITE ${GEN_DIR}/framefx_frag_template.h
-  "// Generated from shaders/framefx.frag. Do not edit.\n#pragma once\n"
-  "static const char kFramefxFragTemplate[] = R\"FXSRC(${FX_FRAG_SRC})FXSRC\";\n")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/shaders/framefx.frag)
-
 add_library(framefx_core STATIC
   common/shm.cpp
   common/preset.cpp
   common/color.cpp
-  common/apply.cpp
-  common/user_shader.cpp)
-target_include_directories(framefx_core PUBLIC common PRIVATE ${GEN_DIR})
+  common/apply.cpp)
+target_include_directories(framefx_core PUBLIC common)
 target_link_libraries(framefx_core PUBLIC nlohmann_json::nlohmann_json)
 set_target_properties(framefx_core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 find_package(Threads REQUIRED)
@@ -94,25 +84,6 @@ if(FRAMEFX_BUILD_OVERLAY)
     GIT_SHALLOW TRUE)
   FetchContent_MakeAvailable(openvr imgui)
 
-  # glslang compiles custom shader chains on the headset. Library only: no
-  # optimizer (SPIRV-Tools), HLSL, binaries, tests or install rules.
-  set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
-  set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
-  set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
-  set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
-  set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
-  set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
-  set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(glslang
-    GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
-    GIT_TAG 15.0.0
-    GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(glslang)
-
-  add_library(framefx_shaderc STATIC overlay/shader_compiler.cpp overlay/shader_manager.cpp)
-  target_include_directories(framefx_shaderc PUBLIC overlay)
-  target_link_libraries(framefx_shaderc PUBLIC framefx_core glslang::glslang glslang::glslang-default-resource-limits)
-
   find_library(EGL_LIB EGL REQUIRED)
   find_library(GLES_LIB GLESv2 REQUIRED)
 
@@ -130,7 +101,7 @@ if(FRAMEFX_BUILD_OVERLAY)
   target_include_directories(framefx-overlay PRIVATE
     overlay ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${openvr_SOURCE_DIR}/headers)
   target_compile_definitions(framefx-overlay PRIVATE IMGUI_IMPL_OPENGL_ES3)
-  target_link_libraries(framefx-overlay PRIVATE framefx_shaderc ${EGL_LIB} ${GLES_LIB} ${CMAKE_DL_LIBS})
+  target_link_libraries(framefx-overlay PRIVATE framefx_core ${EGL_LIB} ${GLES_LIB} ${CMAKE_DL_LIBS})
   target_link_options(framefx-overlay PRIVATE -static-libstdc++ -static-libgcc)
 
   install(TARGETS framefx-overlay RUNTIME DESTINATION .)
@@ -138,8 +109,6 @@ if(FRAMEFX_BUILD_OVERLAY)
 endif()
 
 install(DIRECTORY presets/ DESTINATION presets FILES_MATCHING PATTERN "*.json")
-install(DIRECTORY shaders/examples/ DESTINATION shader-examples FILES_MATCHING PATTERN "*.glsl")
-install(FILES docs/custom-shaders.md DESTINATION .)
 install(PROGRAMS packaging/install.sh packaging/probe.sh DESTINATION .)
 
 # --------------------------------------------------------------- tests --
@@ -149,15 +118,6 @@ if(FRAMEFX_BUILD_TESTS)
   target_link_libraries(framefx_tests PRIVATE framefx_core)
   target_compile_definitions(framefx_tests PRIVATE FRAMEFX_PRESETS_DIR="${CMAKE_SOURCE_DIR}/presets")
   add_test(NAME core COMMAND framefx_tests)
-
-  if(FRAMEFX_BUILD_OVERLAY)
-    # Compiles every example shader (alone and all together) with glslang.
-    add_executable(framefx_shader_tests tests/test_shaders.cpp)
-    target_link_libraries(framefx_shader_tests PRIVATE framefx_shaderc)
-    target_compile_definitions(framefx_shader_tests PRIVATE
-      FRAMEFX_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/shaders/examples")
-    add_test(NAME shaders COMMAND framefx_shader_tests)
-  endif()
 
   if(FRAMEFX_BUILD_LAYER)
     # Compile-checks the shaders even without a GPU.

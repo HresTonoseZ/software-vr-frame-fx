@@ -4,7 +4,6 @@
 //   framefx-overlay --install [manifest] register the panel with SteamVR (no auto-launch)
 //   framefx-overlay --uninstall [manifest]
 //   framefx-overlay --apply              push saved settings into the layer and exit
-//   framefx-overlay --check-shader a.glsl [b.glsl ...]
 //   framefx-overlay --snapshot out.png [page]   render the panel to a PNG (no SteamVR needed)
 
 #include <algorithm>
@@ -31,7 +30,6 @@
 #include "panel.h"
 #include "png_write.h"
 #include "preset.h"
-#include "shader_manager.h"
 
 namespace {
 
@@ -170,7 +168,6 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
   if (!gl.init(kWidth, kHeight)) return 1;
   UiFonts fonts = setup_imgui();
   Panel panel(shm, fonts);
-  panel.prepare_preview();
   panel.set_page(std::clamp(page, 0, Panel::page_count() - 1));
   for (int i = 0; i < 3; ++i) render_frame(gl, panel, 1.0f / 60.0f);  // let layout settle
   std::vector<uint8_t> rgba;
@@ -188,11 +185,6 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
 int main(int argc, char** argv) {
   if (argc >= 2 && std::strcmp(argv[1], "--install") == 0) return run_utility(true, manifest_path(argc, argv));
   if (argc >= 2 && std::strcmp(argv[1], "--uninstall") == 0) return run_utility(false, manifest_path(argc, argv));
-  if (argc >= 3 && std::strcmp(argv[1], "--check-shader") == 0) {
-    int rc = 0;
-    for (int i = 2; i < argc; ++i) rc = std::max(rc, check_shader_file(argv[i]));
-    return rc;
-  }
 
   framefx::Shm* shm = framefx::shm_open_or_create(framefx::shm_init_from_saved_state, nullptr);
   if (!shm) {

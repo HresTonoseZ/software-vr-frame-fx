@@ -166,22 +166,11 @@ static void test_state_roundtrip() {
   const Params prm = make_params(t);
   CHECK(prm.flags == (kFlagEnabled | kFlagBypassRight));
 
-  // Custom shader list survives a round trip; presets without it say so.
-  RuntimeState sh;
-  UserShaderState us;
-  us.file = "vignette.glsl";
-  us.enabled = false;
-  us.params["strength"] = 0.6f;
-  sh.preset.shaders.push_back(us);
-  RuntimeState back;
-  CHECK(state_from_json(state_to_json(sh), back, nullptr));
-  CHECK(back.preset.shaders_specified && back.preset.shaders.size() == 1);
-  CHECK(back.preset.shaders[0].file == "vignette.glsl" && !back.preset.shaders[0].enabled);
-  CHECK(back.preset.shaders[0].params.at("strength") == 0.6f);
-  Preset plain;
-  CHECK(preset_from_json(R"({"name":"x"})", plain, nullptr) && !plain.shaders_specified);
-  Preset sneaky;  // paths outside the shaders folder are dropped
-  CHECK(preset_from_json(R"({"shaders":[{"file":"../evil.glsl"}]})", sneaky, nullptr) && sneaky.shaders.empty());
+  // Settings saved by older versions (with a "shaders" list) still load.
+  Preset old;
+  CHECK(preset_from_json(R"({"name":"old","shaders":[{"file":"x.glsl"}],"sharpen":{"strength":0.4}})", old,
+                         nullptr));
+  CHECK(old.name == "old" && old.sharpen.strength == 0.4f);
 }
 
 static void test_shm() {
@@ -215,24 +204,13 @@ static void test_shm() {
   CHECK(got[123] == 0x3c00);
   CHECK(!lut_read_if_new(b, gen, got.data()));  // nothing new
 
-  // Custom shader blob: write, read once, switch back to built-in.
-  uint32_t spv_gen = 0;
-  std::vector<uint32_t> blob;
-  CHECK(!spv_read_if_new(b, spv_gen, blob));  // fresh state: generation 0, nothing to do
-  const std::vector<uint32_t> words = {0x07230203u, 1, 2, 3, 4, 5};
-  CHECK(spv_write(a, words.data(), words.size()));
-  CHECK(spv_read_if_new(b, spv_gen, blob) && blob == words);
-  CHECK(!spv_read_if_new(b, spv_gen, blob));
-  CHECK(spv_write(a, nullptr, 0));
-  CHECK(spv_read_if_new(b, spv_gen, blob) && blob.empty());
-  std::vector<uint32_t> huge(kMaxSpvWords + 1, 0);
-  CHECK(!spv_write(a, huge.data(), huge.size()));
-
-  // Custom shader parameters travel with the other params.
-  p.user[0] = 0.25f;
-  p.user[kMaxUserParams - 1] = 0.75f;
-  seq_write(a->params, p);
-  CHECK(seq_read(b->params, r) && r.user[0] == 0.25f && r.user[kMaxUserParams - 1] == 0.75f);
+  // Stats round trip (the layer writes, the overlay reads).
+  Stats st;
+  st.gpu_ms = 0.8f;
+  st.pass_mode = kPassInjected;
+  seq_write(a->stats, st);
+  Stats st2;
+  CHECK(seq_read(b->stats, st2) && st2.gpu_ms == 0.8f && st2.pass_mode == kPassInjected);
 
   shm_close(a);
   shm_close(b);

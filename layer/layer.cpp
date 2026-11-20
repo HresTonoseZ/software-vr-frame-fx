@@ -3,9 +3,17 @@
 // How it works
 //  * vkCreateSwapchainKHR: the real swapchain is created as usual, but the
 //    compositor is handed "shadow" images of the same format/size instead of
-//    the real ones (same approach as vkBasalt's fake swapchain images).
-//  * vkQueuePresentKHR: one full-screen pass reads the shadow image and writes
-//    the processed result into the real swapchain image, then presents it.
+//    the real ones (same idea as vkBasalt's fake swapchain images).
+//  * The layer watches the compositor's command recording (render passes,
+//    dynamic rendering, barriers) to know which command buffers finish a
+//    shadow image for presentation.
+//  * vkQueueSubmit: our full-screen pass (shadow -> real image) is appended to
+//    the SAME batch as the compositor's frame. No extra submit, no extra
+//    semaphore hop, so the compositor's frame timing is not disturbed
+//    ("injected" mode).
+//  * vkQueuePresentKHR: an injected frame is presented untouched. If a frame
+//    could not be matched, the pass runs as a separate submit right before
+//    present ("separate" mode, the fallback).
 //  * Parameters and the baked colour LUT come from shared memory written by
 //    framefx-overlay (see common/framefx_shm.h).
 //
@@ -60,6 +68,8 @@ struct InstanceData {
   InstanceDispatch d;
 };
 
+enum class Inject { None, Injected, Dirty };
+
 struct Slot {
   VkImage real = VK_NULL_HANDLE;
   VkImage shadow = VK_NULL_HANDLE;
@@ -77,17 +87,15 @@ struct Slot {
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory staging_mem = VK_NULL_HANDLE;
   void* staging_ptr = nullptr;
-
-  // std140 FxUser block: vec4 header + vec4 p[16].
-  VkBuffer ubo = VK_NULL_HANDLE;
-  VkDeviceMemory ubo_mem = VK_NULL_HANDLE;
-  void* ubo_ptr = nullptr;
   uint32_t lut_gen = 0;
-  bool lut_upload = true;   // staging holds data the image does not have yet
-  bool lut_ready = false;   // image is in SHADER_READ_ONLY_OPTIMAL
+  bool lut_upload = true;  // staging holds data the image does not have yet
+  bool lut_ready = false;  // image is in SHADER_READ_ONLY_OPTIMAL
 
   int ring_idx = -1;
   uint64_t ring_gen = 0;
+
+  // Per-frame state between the compositor's submit and its present.
+  Inject inject = Inject::None;
 };
 
 struct Swapchain {
@@ -102,13 +110,17 @@ struct Swapchain {
   std::vector<Slot> slots;
 };
 
-constexpr VkDeviceSize kUboBytes = 16 * (1 + framefx::kMaxUserParams / 4);
-
 struct RingEntry {
   VkFence fence = VK_NULL_HANDLE;
   uint64_t gen = 1;
   bool submitted = false;
   bool timed = false;
+};
+
+// What a command buffer did to a shadow image, as far as we can see.
+struct CmdTrack {
+  Slot* slot = nullptr;
+  VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;  // layout it leaves the image in
 };
 
 struct DeviceData {
@@ -119,12 +131,21 @@ struct DeviceData {
   PFN_vkSetDeviceLoaderData set_loader_data = nullptr;
   bool active = false;
 
-  std::mutex mtx;
+  std::mutex mtx;  // swapchains, slots, ring, pool
   std::unordered_map<VkQueue, uint32_t> queue_family;
   std::vector<VkQueueFamilyProperties> families;
   VkPhysicalDeviceMemoryProperties mem{};
   VkPhysicalDeviceProperties props{};
   std::unordered_map<VkSwapchainKHR, std::unique_ptr<Swapchain>> swapchains;
+
+  // Tracking of the compositor's use of shadow images. Lock order: mtx, then track_mtx.
+  std::mutex track_mtx;
+  std::unordered_map<VkImage, Slot*> shadow_images;
+  std::unordered_map<VkImageView, Slot*> shadow_views;
+  std::unordered_map<VkFramebuffer, std::vector<std::pair<uint32_t, Slot*>>> fb_slots;
+  std::unordered_map<VkFramebuffer, bool> imageless_fbs;
+  std::unordered_map<VkRenderPass, std::vector<VkImageLayout>> rp_final;
+  std::unordered_map<VkCommandBuffer, CmdTrack> cmds;
 
   bool shared_ready = false;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
@@ -137,16 +158,12 @@ struct DeviceData {
   RingEntry ring[kRing];
   uint32_t ring_next = 0;
 
-  // Custom shader chain from the overlay (fs is the built-in one).
-  VkShaderModule custom_fs = VK_NULL_HANDLE;
-  uint32_t spv_gen = 0;
-  uint32_t shader_status = framefx::kShaderBuiltin;
-  std::vector<uint32_t> spv_buf;
-
   framefx::Params params{};
   float gpu_ms = 0;
   uint64_t frames = 0;
   uint64_t last_stats_ns = 0;
+  uint32_t pass_mode = framefx::kPassNone;
+  uint64_t injected_frames = 0, separate_frames = 0;
   bool warned_queue = false;
 };
 
@@ -156,7 +173,6 @@ static std::mutex g_mtx;
 static std::unordered_map<void*, std::unique_ptr<InstanceData>> g_instances;
 static std::unordered_map<void*, std::unique_ptr<DeviceData>> g_devices;
 static framefx::Shm* g_shm = nullptr;
-static uint64_t g_start_ns = 0;
 static bool g_process_checked = false;
 static bool g_process_active = false;  // decided once per process
 
@@ -219,14 +235,13 @@ static void write_status(uint32_t status) {
   framefx::seq_write(g_shm->stats, st);
 }
 
-// Called with g_mtx NOT held. Decides once whether this process gets processing.
 static bool decide_process_active() {
   std::lock_guard<std::mutex> l(g_mtx);
   if (g_process_checked) return g_process_active;
   g_process_checked = true;
 
   const std::string comm = process_name();
-  if (!is_target_process(comm)) return false;  // silent: most processes are not ours
+  if (!is_target_process(comm)) return false;
 
   log_msg("attached to process '%s'", comm.c_str());
   g_shm = framefx::shm_open_or_create(framefx::shm_init_from_saved_state, nullptr);
@@ -241,13 +256,11 @@ static bool decide_process_active() {
   }
   const int starts = read_guard();
   if (starts >= kGuardMaxStarts) {
-    log_msg("crash guard: %d unfinished starts; staying passive. Remove %s to retry.", starts,
-         guard_path().c_str());
+    log_msg("crash guard: %d unfinished starts; staying passive. Remove %s to retry.", starts, guard_path().c_str());
     write_status(framefx::kLayerPassthrough);
     return false;
   }
   write_guard(starts + 1);
-  g_start_ns = framefx::monotonic_ns();
   g_process_active = true;
   return true;
 }
@@ -261,8 +274,7 @@ static int32_t find_memory(DeviceData* dv, uint32_t bits, VkMemoryPropertyFlags 
 }
 
 static bool is_srgb(VkFormat f) {
-  return f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_R8G8B8A8_SRGB ||
-         f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+  return f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
 }
 
 static VkFormat unorm_alias(VkFormat f) {
@@ -279,13 +291,13 @@ static bool is_float(VkFormat f) {
          f == VK_FORMAT_R32G32B32A32_SFLOAT;
 }
 
-#define FX_CHECK(expr)                                         \
-  do {                                                         \
-    VkResult r_ = (expr);                                      \
-    if (r_ != VK_SUCCESS) {                                    \
+#define FX_CHECK(expr)                                                \
+  do {                                                                \
+    VkResult r_ = (expr);                                             \
+    if (r_ != VK_SUCCESS) {                                           \
       log_msg("%s failed: %d (%s:%d)", #expr, r_, __FILE__, __LINE__); \
-      return false;                                            \
-    }                                                          \
+      return false;                                                   \
+    }                                                                 \
   } while (0)
 
 static void destroy_shared(DeviceData* dv);
@@ -310,15 +322,15 @@ static bool create_shared_impl(DeviceData* dv) {
   si.magFilter = si.minFilter = VK_FILTER_LINEAR;
   FX_CHECK(d.CreateSampler(dv->device, &si, nullptr, &dv->lut_sampler));
 
-  VkDescriptorSetLayoutBinding b[3]{};
-  for (uint32_t i = 0; i < 3; ++i) {
+  VkDescriptorSetLayoutBinding b[2]{};
+  for (uint32_t i = 0; i < 2; ++i) {
     b[i].binding = i;
-    b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     b[i].descriptorCount = 1;
     b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
   }
   VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 3;
+  dli.bindingCount = 2;
   dli.pBindings = b;
   FX_CHECK(d.CreateDescriptorSetLayout(dv->device, &dli, nullptr, &dv->dsl));
 
@@ -345,14 +357,13 @@ static bool create_shared_impl(DeviceData* dv) {
 static bool create_shared(DeviceData* dv) {
   if (dv->shared_ready) return true;
   if (!create_shared_impl(dv)) {
-    destroy_shared(dv);  // release whatever was created before the failure
+    destroy_shared(dv);
     return false;
   }
   dv->shared_ready = true;
   return true;
 }
 
-// Safe on partially created state; leaves every handle null.
 static void destroy_shared(DeviceData* dv) {
   auto& d = dv->d;
   VkDevice dev = dv->device;
@@ -368,8 +379,6 @@ static void destroy_shared(DeviceData* dv) {
   if (dv->lut_sampler) d.DestroySampler(dev, dv->lut_sampler, nullptr);
   if (dv->vs) d.DestroyShaderModule(dev, dv->vs, nullptr);
   if (dv->fs) d.DestroyShaderModule(dev, dv->fs, nullptr);
-  if (dv->custom_fs) d.DestroyShaderModule(dev, dv->custom_fs, nullptr);
-  dv->custom_fs = VK_NULL_HANDLE;
   dv->pool = VK_NULL_HANDLE;
   dv->pool_family = UINT32_MAX;
   dv->queries = VK_NULL_HANDLE;
@@ -381,7 +390,26 @@ static void destroy_shared(DeviceData* dv) {
   dv->shared_ready = false;
 }
 
+// Forget every tracking entry that points into `sc` (call with mtx held).
+static void untrack_swapchain(DeviceData* dv, Swapchain& sc) {
+  std::lock_guard<std::mutex> t(dv->track_mtx);
+  auto ours = [&](Slot* s) { return s >= sc.slots.data() && s < sc.slots.data() + sc.slots.size(); };
+  for (auto it = dv->shadow_images.begin(); it != dv->shadow_images.end();)
+    it = ours(it->second) ? dv->shadow_images.erase(it) : std::next(it);
+  for (auto it = dv->shadow_views.begin(); it != dv->shadow_views.end();)
+    it = ours(it->second) ? dv->shadow_views.erase(it) : std::next(it);
+  for (auto it = dv->fb_slots.begin(); it != dv->fb_slots.end();) {
+    auto& v = it->second;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<uint32_t, Slot*>& e) { return ours(e.second); }),
+            v.end());
+    it = v.empty() ? dv->fb_slots.erase(it) : std::next(it);
+  }
+  for (auto& kv : dv->cmds)
+    if (ours(kv.second.slot)) kv.second = CmdTrack{};
+}
+
 static void destroy_swapchain_data(DeviceData* dv, Swapchain& sc) {
+  untrack_swapchain(dv, sc);
   auto& d = dv->d;
   VkDevice dev = dv->device;
   for (Slot& s : sc.slots) {
@@ -398,9 +426,6 @@ static void destroy_swapchain_data(DeviceData* dv, Swapchain& sc) {
     if (s.staging_ptr) d.UnmapMemory(dev, s.staging_mem);
     if (s.staging) d.DestroyBuffer(dev, s.staging, nullptr);
     if (s.staging_mem) d.FreeMemory(dev, s.staging_mem, nullptr);
-    if (s.ubo_ptr) d.UnmapMemory(dev, s.ubo_mem);
-    if (s.ubo) d.DestroyBuffer(dev, s.ubo, nullptr);
-    if (s.ubo_mem) d.FreeMemory(dev, s.ubo_mem, nullptr);
   }
   sc.slots.clear();
   if (sc.dpool) d.DestroyDescriptorPool(dev, sc.dpool, nullptr);
@@ -412,7 +437,6 @@ static void destroy_swapchain_data(DeviceData* dv, Swapchain& sc) {
 }
 
 static bool create_render_pass(DeviceData* dv, Swapchain& sc) {
-  auto& d = dv->d;
   VkAttachmentDescription att{};
   att.format = sc.format;
   att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -440,13 +464,11 @@ static bool create_render_pass(DeviceData* dv, Swapchain& sc) {
   rpi.pSubpasses = &sub;
   rpi.dependencyCount = 1;
   rpi.pDependencies = &dep;
-  FX_CHECK(d.CreateRenderPass(dv->device, &rpi, nullptr, &sc.rp));
+  FX_CHECK(dv->d.CreateRenderPass(dv->device, &rpi, nullptr, &sc.rp));
   return true;
 }
 
-// Creates sc.pipe with fragment shader `fs` (built-in or custom chain).
-static bool create_pipeline(DeviceData* dv, Swapchain& sc, VkShaderModule fs) {
-  auto& d = dv->d;
+static bool create_pipeline(DeviceData* dv, Swapchain& sc) {
   struct Spec {
     VkBool32 src_linear, dst_linear;
     int32_t lut_size;
@@ -462,7 +484,7 @@ static bool create_pipeline(DeviceData* dv, Swapchain& sc, VkShaderModule fs) {
   st[0].module = dv->vs;
   st[0].pName = "main";
   st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  st[1].module = fs;
+  st[1].module = dv->fs;
   st[1].pName = "main";
   st[1].pSpecializationInfo = &spi;
 
@@ -484,8 +506,8 @@ static bool create_pipeline(DeviceData* dv, Swapchain& sc, VkShaderModule fs) {
   VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
   ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
   VkPipelineColorBlendAttachmentState cba{};
-  cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                       VK_COLOR_COMPONENT_A_BIT;
+  cba.colorWriteMask =
+      VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
   VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
   cb.attachmentCount = 1;
   cb.pAttachments = &cba;
@@ -501,7 +523,7 @@ static bool create_pipeline(DeviceData* dv, Swapchain& sc, VkShaderModule fs) {
   gpi.pColorBlendState = &cb;
   gpi.layout = dv->layout;
   gpi.renderPass = sc.rp;
-  FX_CHECK(d.CreateGraphicsPipelines(dv->device, VK_NULL_HANDLE, 1, &gpi, nullptr, &sc.pipe));
+  FX_CHECK(dv->d.CreateGraphicsPipelines(dv->device, VK_NULL_HANDLE, 1, &gpi, nullptr, &sc.pipe));
   return true;
 }
 
@@ -522,7 +544,6 @@ static bool create_image_memory(DeviceData* dv, VkImage img, VkDeviceMemory* mem
   return true;
 }
 
-// Persistently mapped host-visible, coherent buffer.
 static bool create_host_buffer(DeviceData* dv, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer* buf,
                                VkDeviceMemory* mem, void** ptr) {
   auto& d = dv->d;
@@ -554,8 +575,8 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   VkDevice dev = dv->device;
 
   // Shadow image the compositor renders into.
-  const bool mutable_fmt = src_view_format != sc.format ||
-                           (ci.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
+  const bool mutable_fmt =
+      src_view_format != sc.format || (ci.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
   std::vector<VkFormat> view_formats;
   if (mutable_fmt) {
     for (const VkBaseInStructure* p = static_cast<const VkBaseInStructure*>(ci.pNext); p; p = p->pNext)
@@ -632,9 +653,6 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   if (!create_host_buffer(dv, lut_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &s.staging, &s.staging_mem, &s.staging_ptr))
     return false;
   std::memcpy(s.staging_ptr, identity_lut, size_t(lut_bytes));
-  if (!create_host_buffer(dv, kUboBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &s.ubo, &s.ubo_mem, &s.ubo_ptr))
-    return false;
-  std::memset(s.ubo_ptr, 0, size_t(kUboBytes));
   s.lut_gen = 0;
   s.lut_upload = true;
   framefx::lut_read_if_new(g_shm, s.lut_gen, static_cast<uint16_t*>(s.staging_ptr));
@@ -644,25 +662,18 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   dai.descriptorSetCount = 1;
   dai.pSetLayouts = &dv->dsl;
   FX_CHECK(d.AllocateDescriptorSets(dev, &dai, &s.ds));
-  VkDescriptorImageInfo img[2] = {
-      {dv->src_sampler, s.shadow_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {dv->lut_sampler, s.lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-  VkDescriptorBufferInfo ubo_info{s.ubo, 0, kUboBytes};
-  VkWriteDescriptorSet w[3]{};
-  for (uint32_t i = 0; i < 3; ++i) {
+  VkDescriptorImageInfo img[2] = {{dv->src_sampler, s.shadow_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {dv->lut_sampler, s.lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+  VkWriteDescriptorSet w[2]{};
+  for (uint32_t i = 0; i < 2; ++i) {
     w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[i].dstSet = s.ds;
     w[i].dstBinding = i;
     w[i].descriptorCount = 1;
-    if (i < 2) {
-      w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      w[i].pImageInfo = &img[i];
-    } else {
-      w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-      w[i].pBufferInfo = &ubo_info;
-    }
+    w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[i].pImageInfo = &img[i];
   }
-  d.UpdateDescriptorSets(dev, 3, w, 0, nullptr);
+  d.UpdateDescriptorSets(dev, 2, w, 0, nullptr);
 
   VkSemaphoreCreateInfo smi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   FX_CHECK(d.CreateSemaphore(dev, &smi, nullptr, &s.done));
@@ -682,21 +693,14 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
   }
   sc.src_linear = is_float(sc.format) || is_srgb(src_view);
   sc.dst_linear = is_float(sc.format) || is_srgb(sc.format);
-  if (!create_render_pass(dv, sc)) return false;
-  bool pipe_ok = false;
-  if (dv->custom_fs) {
-    pipe_ok = create_pipeline(dv, sc, dv->custom_fs);
-    if (!pipe_ok) log_msg("custom shader pipeline failed for new swapchain; using built-in");
-  }
-  if (!pipe_ok && !create_pipeline(dv, sc, dv->fs)) return false;
+  if (!create_render_pass(dv, sc) || !create_pipeline(dv, sc)) return false;
 
   const uint32_t n = uint32_t(real.size());
-  VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * n},
-                                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n}};
+  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * n};
   VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   dpi.maxSets = n;
-  dpi.poolSizeCount = 2;
-  dpi.pPoolSizes = ps;
+  dpi.poolSizeCount = 1;
+  dpi.pPoolSizes = &ps;
   FX_CHECK(dv->d.CreateDescriptorPool(dv->device, &dpi, nullptr, &sc.dpool));
 
   std::unique_ptr<uint16_t[]> identity(new uint16_t[framefx::kLutTexels * 4]);
@@ -714,14 +718,16 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
   else
     sc.eyes = sc.extent.width * 10 >= sc.extent.height * 18 ? 2 : 1;
 
-  log_msg("managing swapchain %ux%u format %d (%u images, eyes=%d, src_linear=%d dst_linear=%d)",
-       sc.extent.width, sc.extent.height, int(sc.format), n, sc.eyes, int(sc.src_linear), int(sc.dst_linear));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    for (Slot& s : sc.slots) dv->shadow_images[s.shadow] = &s;
+  }
+  log_msg("managing swapchain %ux%u format %d (%u images, eyes=%d, src_linear=%d dst_linear=%d)", sc.extent.width,
+          sc.extent.height, int(sc.format), n, sc.eyes, int(sc.src_linear), int(sc.dst_linear));
   return true;
 }
 
-// Waits for every command buffer this layer submitted. Only our own work can
-// reference our pipelines and command buffers, and unlike vkDeviceWaitIdle
-// this needs no synchronisation with the compositor's other queues.
+// Waits for every command buffer this layer submitted.
 static void wait_our_work(DeviceData* dv) {
   for (RingEntry& e : dv->ring)
     if (e.submitted) dv->d.WaitForFences(dv->device, 1, &e.fence, VK_TRUE, UINT64_MAX);
@@ -773,6 +779,7 @@ static void image_barrier(DeviceData* dv, VkCommandBuffer cmd, VkImage img, VkIm
   dv->d.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
+// Records the post-process pass for one slot: shadow (PRESENT_SRC) -> real (PRESENT_SRC).
 static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last, uint32_t ring_idx, bool timed) {
   auto& d = dv->d;
   VkCommandBuffer cmd = s.cmd;
@@ -801,9 +808,11 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
     s.lut_ready = true;
   }
 
-  // The compositor left the shadow image in PRESENT_SRC (it thinks it presented it).
+  // The compositor left the shadow image in PRESENT_SRC (it thinks it is the
+  // swapchain image). This barrier also orders us after its rendering.
   image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT);
 
   VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rbi.renderPass = sc.rp;
@@ -813,13 +822,6 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
   d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sc.pipe);
   d.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, dv->layout, 0, 1, &s.ds, 0, nullptr);
   const framefx::Params& p = dv->params;
-  // Slot fence was waited before recording, so the GPU is not reading this UBO.
-  float* u = static_cast<float*>(s.ubo_ptr);
-  u[0] = float(double(framefx::monotonic_ns() - g_start_ns) / 1e9);
-  u[1] = float(dv->frames % 16777216u);
-  u[2] = u[3] = 0.0f;
-  std::memcpy(u + 4, p.user, sizeof(p.user));
-
   PushConstants pc{int32_t(sc.extent.width), int32_t(sc.extent.height), sc.eyes, p.flags, p.sharpen_strength,
                    p.sharpen_anti_halo, p.sharpen_center_weight, p.deband_strength, p.dither};
   d.CmdPushConstants(cmd, dv->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -830,8 +832,7 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
   image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
 
-  if (last && timed)
-    d.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dv->queries, ring_idx * 2 + 1);
+  if (last && timed) d.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dv->queries, ring_idx * 2 + 1);
   FX_CHECK(d.EndCommandBuffer(cmd));
   return true;
 }
@@ -859,62 +860,19 @@ static uint32_t next_ring_entry(DeviceData* dv) {
   return idx;
 }
 
-// Switches every managed swapchain to the shader in dv->spv_buf (empty = built-in).
-// A chain that fails to load leaves the built-in shader running.
-static void apply_custom_shader(DeviceData* dv) {
-  auto& d = dv->d;
-  wait_our_work(dv);  // old pipelines may still be in use by our frames in flight
-
-  const std::vector<uint32_t>& w = dv->spv_buf;
-  VkShaderModule fresh = VK_NULL_HANDLE;
-  bool rejected = false;
-  if (!w.empty()) {
-    if (w.size() < 5 || w[0] != 0x07230203u) {
-      log_msg("custom shader rejected: not SPIR-V");
-      rejected = true;
-    } else {
-      VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-      smi.codeSize = w.size() * sizeof(uint32_t);
-      smi.pCode = w.data();
-      if (d.CreateShaderModule(dv->device, &smi, nullptr, &fresh) != VK_SUCCESS) {
-        log_msg("custom shader rejected: vkCreateShaderModule failed");
-        fresh = VK_NULL_HANDLE;
-        rejected = true;
-      }
-    }
-  }
-
-  auto rebuild_all = [&](VkShaderModule fs) {
-    for (auto& kv : dv->swapchains) {
-      Swapchain& sc = *kv.second;
-      VkPipeline old = sc.pipe;
-      sc.pipe = VK_NULL_HANDLE;
-      if (!create_pipeline(dv, sc, fs)) {
-        sc.pipe = old;
-        return false;
-      }
-      if (old) d.DestroyPipeline(dv->device, old, nullptr);
-    }
-    return true;
-  };
-
-  if (fresh && !rebuild_all(fresh)) {
-    log_msg("custom shader rejected: pipeline creation failed");
-    rejected = true;
-    d.DestroyShaderModule(dv->device, fresh, nullptr);
-    fresh = VK_NULL_HANDLE;
-  }
-  if (!fresh) rebuild_all(dv->fs);
-
-  if (dv->custom_fs) d.DestroyShaderModule(dv->device, dv->custom_fs, nullptr);
-  dv->custom_fs = fresh;
-  dv->shader_status = fresh ? framefx::kShaderCustom : rejected ? framefx::kShaderRejected : framefx::kShaderBuiltin;
-  dv->last_stats_ns = 0;  // publish the new status right away
-  log_msg("shader generation %u: %s (%zu words)", dv->spv_gen,
-          fresh ? "custom chain" : rejected ? "rejected, built-in" : "built-in", w.size());
+// Makes sure slot `s` is free to re-record (its previous use finished).
+static void wait_slot(DeviceData* dv, Slot& s) {
+  if (s.ring_idx < 0) return;
+  RingEntry& prev = dv->ring[s.ring_idx];
+  if (prev.submitted && prev.gen == s.ring_gen) dv->d.WaitForFences(dv->device, 1, &prev.fence, VK_TRUE, UINT64_MAX);
 }
 
-static void publish_stats(DeviceData* dv, const Swapchain& sc, uint32_t status) {
+static void publish_stats(DeviceData* dv, const Swapchain& sc, uint32_t mode) {
+  if (mode != dv->pass_mode) {
+    log_msg("pass mode: %s", mode == framefx::kPassInjected ? "injected into the compositor's submit"
+                                                            : "separate submit before present (fallback)");
+    dv->pass_mode = mode;
+  }
   const uint64_t now = framefx::monotonic_ns();
   if (now - dv->last_stats_ns < 250000000ull) return;
   dv->last_stats_ns = now;
@@ -924,11 +882,26 @@ static void publish_stats(DeviceData* dv, const Swapchain& sc, uint32_t status) 
   st.width = sc.extent.width;
   st.height = sc.extent.height;
   st.format = uint32_t(sc.format);
-  st.status = status;
+  st.status = framefx::kLayerActive;
+  st.pass_mode = mode;
   st.frames = dv->frames;
-  st.shader_status = dv->shader_status;
-  st.shader_generation = dv->spv_gen;
   framefx::seq_write(g_shm->stats, st);
+}
+
+// Common checks before we record for a queue's family. Call with mtx held.
+static bool queue_usable(DeviceData* dv, VkQueue queue, uint32_t* family_out) {
+  auto it = dv->queue_family.find(queue);
+  const uint32_t family = it == dv->queue_family.end() ? 0 : it->second;
+  if (family >= dv->families.size() || !(dv->families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+    if (!dv->warned_queue) {
+      log_msg("queue family %u has no graphics support; cannot post-process there", family);
+      dv->warned_queue = true;
+    }
+    return false;
+  }
+  if (!ensure_pool(dv, family)) return false;
+  *family_out = family;
+  return true;
 }
 
 // ------------------------------------------------------------- intercepts --
@@ -1046,6 +1019,395 @@ static VKAPI_ATTR void VKAPI_CALL GetDeviceQueue2(VkDevice device, const VkDevic
   }
 }
 
+// ---- tracking of the compositor's rendering into shadow images ----
+
+static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo* ci,
+                                                      const VkAllocationCallbacks* alloc, VkImageView* out) {
+  DeviceData* dv = get_device(key(device));
+  VkResult r = dv->d.CreateImageView(device, ci, alloc, out);
+  if (r == VK_SUCCESS) {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    auto it = dv->shadow_images.find(ci->image);
+    if (it != dv->shadow_images.end()) dv->shadow_views[*out] = it->second;
+  }
+  return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks* alloc) {
+  DeviceData* dv = get_device(key(device));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    dv->shadow_views.erase(view);
+  }
+  dv->d.DestroyImageView(device, view, alloc);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* ci,
+                                                        const VkAllocationCallbacks* alloc, VkFramebuffer* out) {
+  DeviceData* dv = get_device(key(device));
+  VkResult r = dv->d.CreateFramebuffer(device, ci, alloc, out);
+  if (r != VK_SUCCESS) return r;
+  std::lock_guard<std::mutex> t(dv->track_mtx);
+  if (ci->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) {
+    dv->imageless_fbs[*out] = true;
+  } else {
+    for (uint32_t i = 0; i < ci->attachmentCount; ++i) {
+      auto it = dv->shadow_views.find(ci->pAttachments[i]);
+      if (it != dv->shadow_views.end()) dv->fb_slots[*out].emplace_back(i, it->second);
+    }
+  }
+  return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL DestroyFramebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks* alloc) {
+  DeviceData* dv = get_device(key(device));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    dv->fb_slots.erase(fb);
+    dv->imageless_fbs.erase(fb);
+  }
+  dv->d.DestroyFramebuffer(device, fb, alloc);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* ci,
+                                                       const VkAllocationCallbacks* alloc, VkRenderPass* out) {
+  DeviceData* dv = get_device(key(device));
+  VkResult r = dv->d.CreateRenderPass(device, ci, alloc, out);
+  if (r == VK_SUCCESS) {
+    std::vector<VkImageLayout> finals(ci->attachmentCount);
+    for (uint32_t i = 0; i < ci->attachmentCount; ++i) finals[i] = ci->pAttachments[i].finalLayout;
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    dv->rp_final[*out] = std::move(finals);
+  }
+  return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2(VkDevice device, const VkRenderPassCreateInfo2* ci,
+                                                        const VkAllocationCallbacks* alloc, VkRenderPass* out) {
+  DeviceData* dv = get_device(key(device));
+  VkResult r = dv->d.CreateRenderPass2(device, ci, alloc, out);
+  if (r == VK_SUCCESS) {
+    std::vector<VkImageLayout> finals(ci->attachmentCount);
+    for (uint32_t i = 0; i < ci->attachmentCount; ++i) finals[i] = ci->pAttachments[i].finalLayout;
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    dv->rp_final[*out] = std::move(finals);
+  }
+  return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice device, VkRenderPass rp, const VkAllocationCallbacks* alloc) {
+  DeviceData* dv = get_device(key(device));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    dv->rp_final.erase(rp);
+  }
+  dv->d.DestroyRenderPass(device, rp, alloc);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo* bi) {
+  DeviceData* dv = get_device(key(cmd));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    auto it = dv->cmds.find(cmd);
+    if (it != dv->cmds.end()) it->second = CmdTrack{};
+  }
+  return dv->d.BeginCommandBuffer(cmd, bi);
+}
+
+// Notes that `cmd` renders into a shadow image via a render pass.
+static void track_render_pass(DeviceData* dv, VkCommandBuffer cmd, const VkRenderPassBeginInfo* info) {
+  std::lock_guard<std::mutex> t(dv->track_mtx);
+  Slot* slot = nullptr;
+  uint32_t index = 0;
+  auto fb = dv->fb_slots.find(info->framebuffer);
+  if (fb != dv->fb_slots.end() && !fb->second.empty()) {
+    index = fb->second.front().first;
+    slot = fb->second.front().second;
+  } else if (dv->imageless_fbs.count(info->framebuffer)) {
+    for (const VkBaseInStructure* p = static_cast<const VkBaseInStructure*>(info->pNext); p && !slot; p = p->pNext)
+      if (p->sType == VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO) {
+        auto* ab = reinterpret_cast<const VkRenderPassAttachmentBeginInfo*>(p);
+        for (uint32_t i = 0; i < ab->attachmentCount && !slot; ++i) {
+          auto v = dv->shadow_views.find(ab->pAttachments[i]);
+          if (v != dv->shadow_views.end()) {
+            slot = v->second;
+            index = i;
+          }
+        }
+      }
+  }
+  if (!slot) return;
+  VkImageLayout final_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  auto rp = dv->rp_final.find(info->renderPass);
+  if (rp != dv->rp_final.end() && index < rp->second.size()) final_layout = rp->second[index];
+  dv->cmds[cmd] = CmdTrack{slot, final_layout};
+}
+
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info,
+                                                     VkSubpassContents contents) {
+  DeviceData* dv = get_device(key(cmd));
+  track_render_pass(dv, cmd, info);
+  dv->d.CmdBeginRenderPass(cmd, info, contents);
+}
+
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass2(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info,
+                                                      const VkSubpassBeginInfo* sub) {
+  DeviceData* dv = get_device(key(cmd));
+  track_render_pass(dv, cmd, info);
+  dv->d.CmdBeginRenderPass2(cmd, info, sub);
+}
+
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
+  DeviceData* dv = get_device(key(cmd));
+  {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    for (uint32_t i = 0; i < info->colorAttachmentCount; ++i) {
+      auto v = dv->shadow_views.find(info->pColorAttachments[i].imageView);
+      if (v != dv->shadow_views.end()) {
+        dv->cmds[cmd] = CmdTrack{v->second, info->pColorAttachments[i].imageLayout};
+        break;
+      }
+    }
+  }
+  dv->d.CmdBeginRendering(cmd, info);
+}
+
+static VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cmd, VkPipelineStageFlags src,
+                                                     VkPipelineStageFlags dst, VkDependencyFlags flags, uint32_t nmem,
+                                                     const VkMemoryBarrier* mem, uint32_t nbuf,
+                                                     const VkBufferMemoryBarrier* buf, uint32_t nimg,
+                                                     const VkImageMemoryBarrier* img) {
+  DeviceData* dv = get_device(key(cmd));
+  if (nimg) {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    for (uint32_t i = 0; i < nimg; ++i) {
+      auto s = dv->shadow_images.find(img[i].image);
+      if (s != dv->shadow_images.end()) dv->cmds[cmd] = CmdTrack{s->second, img[i].newLayout};
+    }
+  }
+  dv->d.CmdPipelineBarrier(cmd, src, dst, flags, nmem, mem, nbuf, buf, nimg, img);
+}
+
+static VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* dep) {
+  DeviceData* dv = get_device(key(cmd));
+  if (dep->imageMemoryBarrierCount) {
+    std::lock_guard<std::mutex> t(dv->track_mtx);
+    for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; ++i) {
+      const VkImageMemoryBarrier2& b = dep->pImageMemoryBarriers[i];
+      auto s = dv->shadow_images.find(b.image);
+      if (s != dv->shadow_images.end()) dv->cmds[cmd] = CmdTrack{s->second, b.newLayout};
+    }
+  }
+  dv->d.CmdPipelineBarrier2(cmd, dep);
+}
+
+// ---- submit: append our pass to the compositor's own batch ----
+
+// Last tracked touch of a shadow image by the command buffers of one batch.
+static void scan_batch(DeviceData* dv, const VkCommandBuffer* cmds, uint32_t n,
+                       std::vector<std::pair<Slot*, VkImageLayout>>& touched) {
+  std::lock_guard<std::mutex> t(dv->track_mtx);
+  for (uint32_t i = 0; i < n; ++i) {
+    auto it = dv->cmds.find(cmds[i]);
+    if (it == dv->cmds.end() || !it->second.slot) continue;
+    auto found = std::find_if(touched.begin(), touched.end(),
+                              [&](const std::pair<Slot*, VkImageLayout>& e) { return e.first == it->second.slot; });
+    if (found != touched.end())
+      found->second = it->second.layout;
+    else
+      touched.emplace_back(it->second.slot, it->second.layout);
+  }
+}
+
+static Swapchain* swapchain_of(DeviceData* dv, Slot* s) {
+  for (auto& kv : dv->swapchains) {
+    auto& v = kv.second->slots;
+    if (s >= v.data() && s < v.data() + v.size()) return kv.second.get();
+  }
+  return nullptr;
+}
+
+// Decides which touched slots get our pass appended to this batch and records
+// it. Returns the command buffers to append. Call with mtx held.
+static std::vector<VkCommandBuffer> plan_injection(DeviceData* dv,
+                                                   const std::vector<std::pair<Slot*, VkImageLayout>>& touched,
+                                                   uint32_t ring_idx, bool timed, bool* first_flag,
+                                                   std::vector<Slot*>& injected) {
+  std::vector<VkCommandBuffer> extra;
+  for (const auto& t : touched) {
+    Slot* s = t.first;
+    if (t.second != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || s->inject != Inject::None) {
+      s->inject = Inject::Dirty;  // drawn again or not finished here: present handles it
+      continue;
+    }
+    Swapchain* sc = swapchain_of(dv, s);
+    if (!sc) continue;
+    wait_slot(dv, *s);
+    if (!ensure_cmd(dv, *s)) {
+      s->inject = Inject::Dirty;
+      continue;
+    }
+    if (framefx::lut_read_if_new(g_shm, s->lut_gen, static_cast<uint16_t*>(s->staging_ptr))) s->lut_upload = true;
+    // Only the first pass of a submit is timed: one query pair per ring entry.
+    const bool time_this = timed && *first_flag;
+    if (!record(dv, *sc, *s, time_this, time_this, ring_idx, time_this)) {
+      s->inject = Inject::Dirty;
+      continue;
+    }
+    *first_flag = false;
+    extra.push_back(s->cmd);
+    injected.push_back(s);
+  }
+  return extra;
+}
+
+static void mark_dirty(std::vector<std::vector<std::pair<Slot*, VkImageLayout>>>& touched) {
+  for (auto& tb : touched)
+    for (auto& t : tb) t.first->inject = Inject::Dirty;
+}
+
+static void finish_injection(DeviceData* dv, VkQueue queue, RingEntry& ring, uint32_t ring_idx, bool timed,
+                             const std::vector<Slot*>& injected) {
+  // `timed` means the first injected pass carried the timestamp pair.
+  // An empty submit with our fence signals once all work queued so far is done.
+  if (dv->d.QueueSubmit(queue, 0, nullptr, ring.fence) == VK_SUCCESS) {
+    ring.submitted = true;
+    ring.timed = timed;
+  }
+  for (Slot* s : injected) {
+    s->inject = Inject::Injected;
+    s->ring_idx = int(ring_idx);
+    s->ring_gen = ring.gen;
+  }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
+                                                  VkFence fence) {
+  DeviceData* dv = get_device(key(queue));
+  if (!dv->active) return dv->d.QueueSubmit(queue, count, submits, fence);
+
+  std::unique_lock<std::mutex> l(dv->mtx);
+  if (dv->swapchains.empty()) {
+    l.unlock();
+    return dv->d.QueueSubmit(queue, count, submits, fence);
+  }
+
+  std::vector<std::vector<std::pair<Slot*, VkImageLayout>>> touched(count);
+  bool any = false;
+  for (uint32_t b = 0; b < count; ++b) {
+    scan_batch(dv, submits[b].pCommandBuffers, submits[b].commandBufferCount, touched[b]);
+    any |= !touched[b].empty();
+  }
+  if (!any) {
+    l.unlock();
+    return dv->d.QueueSubmit(queue, count, submits, fence);
+  }
+  uint32_t family = 0;
+  if (!queue_usable(dv, queue, &family)) {
+    mark_dirty(touched);
+    l.unlock();
+    return dv->d.QueueSubmit(queue, count, submits, fence);
+  }
+
+  framefx::Params p;
+  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  const uint32_t ring_idx = next_ring_entry(dv);
+  RingEntry& ring = dv->ring[ring_idx];
+  const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
+
+  std::vector<VkSubmitInfo> mod(submits, submits + count);
+  std::vector<std::vector<VkCommandBuffer>> cmd_lists(count);
+  std::vector<std::vector<VkPipelineStageFlags>> stage_lists(count);
+  std::vector<Slot*> injected;
+  bool first = true;
+  for (uint32_t b = 0; b < count; ++b) {
+    if (touched[b].empty()) continue;
+    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], ring_idx, timed, &first, injected);
+    if (extra.empty()) continue;
+    cmd_lists[b].assign(submits[b].pCommandBuffers, submits[b].pCommandBuffers + submits[b].commandBufferCount);
+    cmd_lists[b].insert(cmd_lists[b].end(), extra.begin(), extra.end());
+    mod[b].commandBufferCount = uint32_t(cmd_lists[b].size());
+    mod[b].pCommandBuffers = cmd_lists[b].data();
+    // Our pass writes the real swapchain image as a colour attachment: make
+    // sure the batch's waits (the acquire among them) also cover that stage.
+    stage_lists[b].assign(submits[b].pWaitDstStageMask, submits[b].pWaitDstStageMask + submits[b].waitSemaphoreCount);
+    for (VkPipelineStageFlags& f : stage_lists[b]) f |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    mod[b].pWaitDstStageMask = stage_lists[b].empty() ? nullptr : stage_lists[b].data();
+  }
+
+  VkResult r = dv->d.QueueSubmit(queue, count, mod.data(), fence);
+  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed, injected);
+  return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
+                                                   VkFence fence) {
+  DeviceData* dv = get_device(key(queue));
+  if (!dv->active) return dv->d.QueueSubmit2(queue, count, submits, fence);
+
+  std::unique_lock<std::mutex> l(dv->mtx);
+  if (dv->swapchains.empty()) {
+    l.unlock();
+    return dv->d.QueueSubmit2(queue, count, submits, fence);
+  }
+
+  std::vector<std::vector<std::pair<Slot*, VkImageLayout>>> touched(count);
+  bool any = false;
+  for (uint32_t b = 0; b < count; ++b) {
+    std::vector<VkCommandBuffer> cbs(submits[b].commandBufferInfoCount);
+    for (uint32_t i = 0; i < submits[b].commandBufferInfoCount; ++i)
+      cbs[i] = submits[b].pCommandBufferInfos[i].commandBuffer;
+    scan_batch(dv, cbs.data(), uint32_t(cbs.size()), touched[b]);
+    any |= !touched[b].empty();
+  }
+  if (!any) {
+    l.unlock();
+    return dv->d.QueueSubmit2(queue, count, submits, fence);
+  }
+  uint32_t family = 0;
+  if (!queue_usable(dv, queue, &family)) {
+    mark_dirty(touched);
+    l.unlock();
+    return dv->d.QueueSubmit2(queue, count, submits, fence);
+  }
+
+  framefx::Params p;
+  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  const uint32_t ring_idx = next_ring_entry(dv);
+  RingEntry& ring = dv->ring[ring_idx];
+  const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
+
+  std::vector<VkSubmitInfo2> mod(submits, submits + count);
+  std::vector<std::vector<VkCommandBufferSubmitInfo>> cmd_lists(count);
+  std::vector<std::vector<VkSemaphoreSubmitInfo>> wait_lists(count);
+  std::vector<Slot*> injected;
+  bool first = true;
+  for (uint32_t b = 0; b < count; ++b) {
+    if (touched[b].empty()) continue;
+    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], ring_idx, timed, &first, injected);
+    if (extra.empty()) continue;
+    cmd_lists[b].assign(submits[b].pCommandBufferInfos,
+                        submits[b].pCommandBufferInfos + submits[b].commandBufferInfoCount);
+    for (VkCommandBuffer cb : extra) {
+      VkCommandBufferSubmitInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+      ci.commandBuffer = cb;
+      cmd_lists[b].push_back(ci);
+    }
+    mod[b].commandBufferInfoCount = uint32_t(cmd_lists[b].size());
+    mod[b].pCommandBufferInfos = cmd_lists[b].data();
+    wait_lists[b].assign(submits[b].pWaitSemaphoreInfos,
+                         submits[b].pWaitSemaphoreInfos + submits[b].waitSemaphoreInfoCount);
+    for (VkSemaphoreSubmitInfo& w : wait_lists[b]) w.stageMask |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    mod[b].pWaitSemaphoreInfos = wait_lists[b].empty() ? nullptr : wait_lists[b].data();
+  }
+
+  VkResult r = dv->d.QueueSubmit2(queue, count, mod.data(), fence);
+  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed, injected);
+  return r;
+}
+
+// ---- swapchain ----
+
 static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* ci,
                                                          const VkAllocationCallbacks* alloc, VkSwapchainKHR* out) {
   DeviceData* dv = get_device(key(device));
@@ -1116,56 +1478,57 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   if (!dv->active) return dv->d.QueuePresentKHR(queue, pi);
 
   std::unique_lock<std::mutex> l(dv->mtx);
-  std::vector<std::pair<Swapchain*, uint32_t>> work;
+  std::vector<std::pair<Swapchain*, Slot*>> work;
   for (uint32_t i = 0; i < pi->swapchainCount; ++i) {
     auto it = dv->swapchains.find(pi->pSwapchains[i]);
-    if (it != dv->swapchains.end()) work.emplace_back(it->second.get(), pi->pImageIndices[i]);
+    if (it != dv->swapchains.end() && pi->pImageIndices[i] < it->second->slots.size())
+      work.emplace_back(it->second.get(), &it->second->slots[pi->pImageIndices[i]]);
   }
   if (work.empty()) {
     l.unlock();
     return dv->d.QueuePresentKHR(queue, pi);
   }
 
-  auto fam_it = dv->queue_family.find(queue);
-  const uint32_t family = fam_it == dv->queue_family.end() ? 0 : fam_it->second;
-  if (family >= dv->families.size() || !(dv->families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-    if (!dv->warned_queue) {
-      log_msg("present queue family %u has no graphics support; cannot post-process", family);
-      dv->warned_queue = true;
-      write_status(framefx::kLayerError);
-    }
-    l.unlock();
-    return dv->d.QueuePresentKHR(queue, pi);  // frames will be stale: crash guard handles next start
-  }
-  if (!ensure_pool(dv, family)) {
+  // Fast path: every image was already processed inside the compositor's submit.
+  std::vector<std::pair<Swapchain*, Slot*>> todo;
+  for (auto& w : work)
+    if (w.second->inject != Inject::Injected) todo.push_back(w);
+  for (auto& w : work) w.second->inject = Inject::None;
+
+  dv->frames += 1;
+  if (dv->frames == kGuardResetFrames) write_guard(0);
+
+  if (todo.empty()) {
+    dv->injected_frames += 1;
+    publish_stats(dv, *work[0].first, framefx::kPassInjected);
     l.unlock();
     return dv->d.QueuePresentKHR(queue, pi);
   }
 
+  // Fallback: separate submit right before present.
+  uint32_t family = 0;
+  if (!queue_usable(dv, queue, &family)) {
+    l.unlock();
+    return dv->d.QueuePresentKHR(queue, pi);  // frames stay stale; the crash guard handles repeats
+  }
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (framefx::spv_read_if_new(g_shm, dv->spv_gen, dv->spv_buf)) apply_custom_shader(dv);
-
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
 
   std::vector<VkCommandBuffer> cmds;
   std::vector<VkSemaphore> signals;
-  for (size_t i = 0; i < work.size(); ++i) {
-    Swapchain& sc = *work[i].first;
-    Slot& s = sc.slots[work[i].second];
-    if (s.ring_idx >= 0) {
-      RingEntry& prev = dv->ring[s.ring_idx];
-      if (prev.submitted && prev.gen == s.ring_gen)
-        dv->d.WaitForFences(dv->device, 1, &prev.fence, VK_TRUE, UINT64_MAX);
-    }
+  for (size_t i = 0; i < todo.size(); ++i) {
+    Swapchain& sc = *todo[i].first;
+    Slot& s = *todo[i].second;
+    wait_slot(dv, s);
     if (!ensure_cmd(dv, s)) {
       l.unlock();
       return dv->d.QueuePresentKHR(queue, pi);
     }
     if (framefx::lut_read_if_new(g_shm, s.lut_gen, static_cast<uint16_t*>(s.staging_ptr))) s.lut_upload = true;
-    if (!record(dv, sc, s, i == 0, i + 1 == work.size(), ring_idx, timed)) {
+    if (!record(dv, sc, s, i == 0, i + 1 == todo.size(), ring_idx, timed)) {
       l.unlock();
       return dv->d.QueuePresentKHR(queue, pi);
     }
@@ -1196,64 +1559,84 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   VkPresentInfoKHR out = *pi;
   out.waitSemaphoreCount = uint32_t(signals.size());
   out.pWaitSemaphores = signals.data();
-
-  dv->frames += 1;
-  if (dv->frames == kGuardResetFrames) write_guard(0);
-  publish_stats(dv, *work[0].first, framefx::kLayerActive);
-
+  dv->separate_frames += 1;
+  publish_stats(dv, *work[0].first, framefx::kPassSeparate);
   l.unlock();
   return dv->d.QueuePresentKHR(queue, &out);
 }
 
 // -------------------------------------------------------------- lookup --
 
-static PFN_vkVoidFunction device_hook(const char* name) {
-#define FX_HOOK(fn) \
-  if (std::strcmp(name, "vk" #fn) == 0) return reinterpret_cast<PFN_vkVoidFunction>(&fn);
-  FX_HOOK(DestroyDevice)
-  FX_HOOK(GetDeviceQueue)
-  FX_HOOK(GetDeviceQueue2)
-  FX_HOOK(CreateSwapchainKHR)
-  FX_HOOK(DestroySwapchainKHR)
-  FX_HOOK(GetSwapchainImagesKHR)
-  FX_HOOK(QueuePresentKHR)
-#undef FX_HOOK
+struct Hook {
+  const char* name;
+  PFN_vkVoidFunction fn;
+  bool lifecycle;  // hooked even on passive devices (bookkeeping only)
+};
+
+#define FX_FN(f) reinterpret_cast<PFN_vkVoidFunction>(&f)
+static const Hook kDeviceHooks[] = {
+    {"vkDestroyDevice", FX_FN(DestroyDevice), true},
+    {"vkGetDeviceQueue", FX_FN(GetDeviceQueue), true},
+    {"vkGetDeviceQueue2", FX_FN(GetDeviceQueue2), true},
+    {"vkCreateSwapchainKHR", FX_FN(CreateSwapchainKHR), false},
+    {"vkDestroySwapchainKHR", FX_FN(DestroySwapchainKHR), false},
+    {"vkGetSwapchainImagesKHR", FX_FN(GetSwapchainImagesKHR), false},
+    {"vkQueuePresentKHR", FX_FN(QueuePresentKHR), false},
+    {"vkQueueSubmit", FX_FN(QueueSubmit), false},
+    {"vkQueueSubmit2", FX_FN(QueueSubmit2), false},
+    {"vkQueueSubmit2KHR", FX_FN(QueueSubmit2), false},
+    {"vkCreateImageView", FX_FN(CreateImageView), false},
+    {"vkDestroyImageView", FX_FN(DestroyImageView), false},
+    {"vkCreateFramebuffer", FX_FN(CreateFramebuffer), false},
+    {"vkDestroyFramebuffer", FX_FN(DestroyFramebuffer), false},
+    {"vkCreateRenderPass", FX_FN(CreateRenderPass), false},
+    {"vkCreateRenderPass2", FX_FN(CreateRenderPass2), false},
+    {"vkCreateRenderPass2KHR", FX_FN(CreateRenderPass2), false},
+    {"vkDestroyRenderPass", FX_FN(DestroyRenderPass), false},
+    {"vkBeginCommandBuffer", FX_FN(BeginCommandBuffer), false},
+    {"vkCmdBeginRenderPass", FX_FN(CmdBeginRenderPass), false},
+    {"vkCmdBeginRenderPass2", FX_FN(CmdBeginRenderPass2), false},
+    {"vkCmdBeginRenderPass2KHR", FX_FN(CmdBeginRenderPass2), false},
+    {"vkCmdBeginRendering", FX_FN(CmdBeginRendering), false},
+    {"vkCmdBeginRenderingKHR", FX_FN(CmdBeginRendering), false},
+    {"vkCmdPipelineBarrier", FX_FN(CmdPipelineBarrier), false},
+    {"vkCmdPipelineBarrier2", FX_FN(CmdPipelineBarrier2), false},
+    {"vkCmdPipelineBarrier2KHR", FX_FN(CmdPipelineBarrier2), false},
+};
+#undef FX_FN
+
+static const Hook* find_hook(const char* name) {
+  for (const Hook& h : kDeviceHooks)
+    if (std::strcmp(name, h.name) == 0) return &h;
   return nullptr;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name);
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance instance, const char* name) {
-  if (std::strcmp(name, "vkGetInstanceProcAddr") == 0)
-    return reinterpret_cast<PFN_vkVoidFunction>(&GetInstanceProcAddr);
+  if (std::strcmp(name, "vkGetInstanceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&GetInstanceProcAddr);
   if (std::strcmp(name, "vkCreateInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&CreateInstance);
   if (std::strcmp(name, "vkDestroyInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&DestroyInstance);
   if (std::strcmp(name, "vkCreateDevice") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&CreateDevice);
-  if (std::strcmp(name, "vkGetDeviceProcAddr") == 0)
-    return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
-  if (PFN_vkVoidFunction f = device_hook(name)) {
-    // Only claim GetDeviceQueue2 if the next layer has it.
-    if (!instance) return f;
-    InstanceData* data = get_instance(key(instance));
-    if (data && data->d.GetInstanceProcAddr(instance, name)) return f;
-    return nullptr;
-  }
+  if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
   if (!instance) return nullptr;
   InstanceData* data = get_instance(key(instance));
-  return data ? data->d.GetInstanceProcAddr(instance, name) : nullptr;
+  if (!data) return nullptr;
+  PFN_vkVoidFunction next = data->d.GetInstanceProcAddr(instance, name);
+  // Device-level functions resolved through the instance must still go through
+  // us on active devices: every hook checks dv->active and passes through.
+  if (next)
+    if (const Hook* h = find_hook(name)) return h->fn;
+  return next;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name) {
   DeviceData* dv = get_device(key(device));
   if (!dv) return nullptr;
-  if (std::strcmp(name, "vkGetDeviceProcAddr") == 0)
-    return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
+  if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
   PFN_vkVoidFunction next = dv->d.GetDeviceProcAddr(device, name);
   if (!next) return nullptr;  // not enabled on this device: never claim it
-  const bool lifecycle = std::strcmp(name, "vkDestroyDevice") == 0 || std::strcmp(name, "vkGetDeviceQueue") == 0 ||
-                         std::strcmp(name, "vkGetDeviceQueue2") == 0;
-  if (lifecycle || dv->active)
-    if (PFN_vkVoidFunction f = device_hook(name)) return f;
+  if (const Hook* h = find_hook(name); h && (h->lifecycle || dv->active)) return h->fn;
   return next;
 }
 

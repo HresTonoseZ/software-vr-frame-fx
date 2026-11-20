@@ -122,41 +122,4 @@ bool lut_read_if_new(const Shm* shm, uint32_t& known_gen, uint16_t* dst) {
   return false;  // writer busy; try again next frame
 }
 
-bool spv_write(Shm* shm, const uint32_t* words, size_t count) {
-  if (count > kMaxSpvWords) return false;
-  uint32_t s = shm->spv_seq.load(std::memory_order_relaxed);
-  shm->spv_seq.store(s + 1, std::memory_order_relaxed);
-  std::atomic_thread_fence(std::memory_order_release);
-  if (count) std::memcpy(shm->spv, words, count * sizeof(uint32_t));
-  shm->spv_words = uint32_t(count);
-  shm->spv_generation += 1;
-  std::atomic_thread_fence(std::memory_order_release);
-  shm->spv_seq.store(s + 2, std::memory_order_release);
-  return true;
-}
-
-bool spv_read_if_new(const Shm* shm, uint32_t& known_gen, std::vector<uint32_t>& out) {
-  for (int i = 0; i < 16; ++i) {
-    uint32_t s0 = shm->spv_seq.load(std::memory_order_acquire);
-    if (s0 & 1u) {
-      std::this_thread::yield();
-      continue;
-    }
-    const uint32_t gen = shm->spv_generation;
-    const uint32_t words = std::min<uint32_t>(shm->spv_words, uint32_t(kMaxSpvWords));
-    std::atomic_thread_fence(std::memory_order_acquire);
-    if (gen == known_gen) {
-      if (shm->spv_seq.load(std::memory_order_relaxed) == s0) return false;
-      continue;
-    }
-    out.assign(shm->spv, shm->spv + words);
-    std::atomic_thread_fence(std::memory_order_acquire);
-    if (shm->spv_seq.load(std::memory_order_relaxed) == s0) {
-      known_gen = gen;
-      return true;
-    }
-  }
-  return false;
-}
-
 }  // namespace framefx

@@ -37,9 +37,7 @@ void StateApplier::apply(Shm* shm, const RuntimeState& s, bool colour_changed) {
     bake_lut(s.preset, cube_for(s), buf_.get());
     lut_write(shm, buf_.get());
   }
-  Params p = make_params(s);
-  std::copy(user_.begin(), user_.end(), p.user);
-  seq_write(shm->params, p);
+  seq_write(shm->params, make_params(s));
 }
 
 RuntimeState load_state_or_default() {

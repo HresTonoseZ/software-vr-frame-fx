@@ -91,19 +91,6 @@ static void from_json_obj(const json& j, Preset& p) {
     jget(*it, "mix", r.mix);
     if (!r.file.empty()) p.lut = r;
   }
-  if (auto it = j.find("shaders"); it != j.end() && it->is_array()) {
-    p.shaders_specified = true;
-    for (const json& e : *it) {
-      if (!e.is_object()) continue;
-      UserShaderState s;
-      jget(e, "file", s.file);
-      jget(e, "enabled", s.enabled);
-      if (auto pit = e.find("params"); pit != e.end() && pit->is_object())
-        for (auto kv = pit->begin(); kv != pit->end(); ++kv)
-          if (kv.value().is_number()) s.params[kv.key()] = kv.value().get<float>();
-      if (!s.file.empty() && s.file.find('/') == std::string::npos) p.shaders.push_back(std::move(s));
-    }
-  }
   clamp_preset(p);
 }
 
@@ -126,15 +113,6 @@ static json to_json_obj(const Preset& p) {
     j["lut"] = {{"file", p.lut->file}, {"mix", p.lut->mix}};
   else
     j["lut"] = nullptr;
-  if (!p.shaders.empty()) {
-    json arr = json::array();
-    for (const UserShaderState& s : p.shaders) {
-      json params = json::object();
-      for (const auto& kv : s.params) params[kv.first] = kv.second;
-      arr.push_back({{"file", s.file}, {"enabled", s.enabled}, {"params", params}});
-    }
-    j["shaders"] = arr;
-  }
   return j;
 }
 
@@ -229,7 +207,6 @@ static std::string xdg(const char* var, const char* fallback_rel) {
 std::string config_dir() { return data_dir() + "/user"; }
 std::string user_presets_dir() { return config_dir() + "/presets"; }
 std::string luts_dir() { return config_dir() + "/luts"; }
-std::string shaders_dir() { return config_dir() + "/shaders"; }
 std::string state_file() { return config_dir() + "/current.json"; }
 std::string kill_switch_file() { return config_dir() + "/disable"; }
 std::string log_dir() { return data_dir() + "/logs"; }

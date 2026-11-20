@@ -33,7 +33,7 @@ const ImU32 kBlueCh = IM_COL32(80, 140, 255, 255);
 const float kControlW = 600.0f;  // width of the control column in a row
 const float kSidebarW = 380.0f;
 
-const char* const kPages[] = {"Главная", "Резкость и детали", "Цвет", "Уровни и тона", "Свои шейдеры"};
+const char* const kPages[] = {"Главная", "Резкость и детали", "Цвет", "Уровни и тона"};
 
 std::vector<std::string> list_files(const std::string& dir, const char* ext) {
   std::vector<std::string> out;
@@ -96,16 +96,11 @@ float row_height(ImFont* regular, ImFont* small, const char* desc, float wrap) {
 
 int Panel::page_count() { return int(sizeof(kPages) / sizeof(kPages[0])); }
 
-Panel::Panel(fxp::Shm* shm, const UiFonts& fonts) : shm_(shm), fonts_(fonts), shaders_(shm) {
+Panel::Panel(fxp::Shm* shm, const UiFonts& fonts) : shm_(shm), fonts_(fonts) {
   state_ = fxp::load_state_or_default();
   reload_lists();
   for (size_t i = 0; i < presets_.size(); ++i)
     if (presets_[i].path == state_.preset_file) preset_idx_ = int(i);
-}
-
-void Panel::prepare_preview() {
-  shaders_.rescan();
-  ensure_shader_entries();
 }
 
 // ------------------------------------------------------------------ data --
@@ -136,12 +131,9 @@ void Panel::load_preset(const PresetEntry& e) {
     toast_until_s_ = now_s_ + 4;
     return;
   }
-  // Presets without a "shaders" list leave the custom shader setup alone.
-  if (!p.shaders_specified) p.shaders = state_.preset.shaders;
   state_.preset = p;
   state_.preset_file = e.path;
-  ensure_shader_entries();
-  colour_dirty_ = params_dirty_ = save_pending_ = chain_dirty_ = true;
+  colour_dirty_ = params_dirty_ = save_pending_ = true;
   last_change_s_ = now_s_;
 }
 
@@ -173,23 +165,6 @@ void Panel::save_user_preset() {
   toast_until_s_ = now_s_ + 4;
 }
 
-bool Panel::ensure_shader_entries() {
-  auto& list = state_.preset.shaders;
-  bool changed = false;
-  auto add = [&](const std::string& file) {
-    for (const fxp::UserShaderState& s : list)
-      if (s.file == file) return;
-    fxp::UserShaderState s;
-    s.file = file;
-    s.enabled = false;
-    list.push_back(std::move(s));
-    changed = true;
-  };
-  for (const auto& kv : shaders_.library()) add(kv.first);
-  for (const auto& kv : shaders_.parse_errors()) add(kv.first);
-  return changed;
-}
-
 void Panel::mark_colour() {
   colour_dirty_ = save_pending_ = true;
   last_change_s_ = now_s_;
@@ -212,7 +187,7 @@ std::string Panel::status_line(bool* ok) const {
   *ok = true;
   char buf[160];
   std::snprintf(buf, sizeof(buf), "Работает · %.2f мс GPU%s", st.gpu_ms,
-                st.shader_status == fxp::kShaderRejected ? " · шейдеры отклонены" : "");
+                st.pass_mode == fxp::kPassSeparate ? " · запасной режим" : "");
   return buf;
 }
 
@@ -279,12 +254,12 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, 
   return changed;
 }
 
-bool Panel::toggle_row(const char* label, const char* desc, bool* v, float reserve_right) {
+bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x;
-  const float desc_w = w - 140 - reserve_right;
+  const float desc_w = w - 140;
   const float h = row_height(fonts_.regular, fonts_.small, desc, desc_w);
   const float x1 = p.x + w;
 
@@ -336,25 +311,6 @@ bool Panel::button(const char* label, bool primary, float width) {
   if (active) bg = primary ? IM_COL32(20, 130, 214, 255) : IM_COL32(50, 56, 66, 255);
   dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, 6);
   draw_text(dl, fonts_.bold, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
-  ImGui::PopID();
-  return clicked;
-}
-
-bool Panel::arrow_button(const char* id, bool up) {
-  ImGui::PushID(id);
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float s = 56.0f;
-  ImGui::InvisibleButton("##arrow", ImVec2(s, s));
-  const bool clicked = ImGui::IsItemClicked();
-  const bool hover = ImGui::IsItemHovered();
-  dl->AddRectFilled(p, ImVec2(p.x + s, p.y + s), hover ? IM_COL32(76, 84, 98, 255) : IM_COL32(61, 68, 80, 255), 6);
-  const ImVec2 c(p.x + s * 0.5f, p.y + s * 0.5f);
-  const float r = 10.0f;
-  if (up)
-    dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y + r * 0.6f), ImVec2(c.x - r, c.y + r * 0.6f), kText);
-  else
-    dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f), ImVec2(c.x, c.y + r), kText);
   ImGui::PopID();
   return clicked;
 }
@@ -473,14 +429,11 @@ void Panel::page_home() {
   if (button("Сохранить как свой", true)) save_user_preset();
   ImGui::SameLine(0, 16);
   if (button("Сбросить всё", false)) {
-    std::vector<fxp::UserShaderState> shaders = state_.preset.shaders;
-    for (fxp::UserShaderState& s : shaders) s.enabled = false;
     state_.preset = fxp::Preset{};
     state_.preset.name = "Нейтральный";
-    state_.preset.shaders = std::move(shaders);
     state_.preset_file.clear();
     preset_idx_ = -1;
-    colour_dirty_ = params_dirty_ = save_pending_ = chain_dirty_ = true;
+    colour_dirty_ = params_dirty_ = save_pending_ = true;
   }
 }
 
@@ -574,116 +527,6 @@ void Panel::page_tone() {
   }
 }
 
-void Panel::page_shaders() {
-  const std::string folder = "Папка: " + fxp::shaders_dir() + ". Изменения в файлах подхватываются сами.";
-  page_title("Свои шейдеры", folder.c_str());
-
-  auto& list = state_.preset.shaders;
-  const auto& lib = shaders_.library();
-  const auto& errors = shaders_.parse_errors();
-  bool chain = false, values = false;
-  int move_from = -1, move_to = -1, remove = -1;
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-
-  for (int i = 0; i < int(list.size()); ++i) {
-    fxp::UserShaderState& st = list[size_t(i)];
-    ImGui::PushID(i);
-    auto it = lib.find(st.file);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float w = ImGui::GetContentRegionAvail().x;
-
-    if (it != lib.end()) {
-      const fxp::UserShader& sh = it->second;
-      const std::string sub = (sh.description.empty() ? sh.file : sh.description) +
-                              (sh.pre_stage ? "  ·  до цветокоррекции" : "  ·  после цветокоррекции");
-      bool on = st.enabled;
-      const float arrows_w = 2 * 56 + 12 + 28;  // two arrow buttons left of the switch
-      if (toggle_row(sh.name.c_str(), sub.c_str(), &on, arrows_w)) {
-        st.enabled = on;
-        chain = true;
-      }
-      if (st.enabled && !sh.params.empty()) {
-        ImGui::Indent(40);
-        for (const fxp::ShaderParam& prm : sh.params) {
-          auto pv = st.params.find(prm.id);
-          float v = pv == st.params.end() ? prm.def : prm.type == fxp::ShaderParam::Type::Bool ? pv->second : pv->second;
-          if (prm.type == fxp::ShaderParam::Type::Bool) {
-            bool b = v > 0.5f;
-            if (toggle_row(prm.label.c_str(), nullptr, &b)) {
-              st.params[prm.id] = b ? 1.0f : 0.0f;
-              values = true;
-            }
-          } else if (slider_row(prm.label.c_str(), nullptr, &v, prm.min, prm.max, "%.3f", prm.min, kAccent)) {
-            st.params[prm.id] = v;
-            values = true;
-          }
-        }
-        ImGui::Unindent(40);
-      }
-      // Order buttons, left of the switch on the title row.
-      const ImVec2 after = ImGui::GetCursorScreenPos();
-      const float ax = p.x + w - 76 - 28 - 2 * 56 - 12;
-      ImGui::SetCursorScreenPos(ImVec2(ax, p.y + 22));
-      if (i > 0 && arrow_button("up", true)) {
-        move_from = i;
-        move_to = i - 1;
-      }
-      ImGui::SetCursorScreenPos(ImVec2(ax + 56 + 12, p.y + 22));
-      if (i + 1 < int(list.size()) && arrow_button("down", false)) {
-        move_from = i;
-        move_to = i + 1;
-      }
-      advance_to(after.x, after.y);
-    } else {
-      auto e = errors.find(st.file);
-      const std::string msg = e != errors.end() ? e->second : st.file + ": файл не найден";
-      draw_text(dl, fonts_.regular, ImVec2(p.x, p.y + 16), kError, msg.c_str(), w - 220);
-      const float th = text_size(fonts_.regular, msg.c_str(), w - 220).y;
-      ImGui::SetCursorScreenPos(ImVec2(p.x + w - 180, p.y + 10));
-      if (button("Убрать", false, 180)) remove = i;
-      const float h = std::max(th + 32, 80.0f);
-      dl->AddLine(ImVec2(p.x, p.y + h - 0.5f), ImVec2(p.x + w, p.y + h - 0.5f), kLine, 1.0f);
-      advance_to(p.x, p.y + h);
-    }
-    ImGui::PopID();
-  }
-
-  if (move_from >= 0) {
-    std::swap(list[size_t(move_from)], list[size_t(move_to)]);
-    chain = true;
-  }
-  if (remove >= 0) {
-    list.erase(list.begin() + remove);
-    chain = true;
-  }
-
-  const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float w = ImGui::GetContentRegionAvail().x;
-  float y = p.y + 20;
-  if (list.empty()) {
-    const char* hint = "Пока пусто. Как писать шейдеры: custom-shaders.md в папке программы.";
-    draw_text(dl, fonts_.small, ImVec2(p.x, y), kDim, hint, w);
-    y += fonts_.small->FontSize + 16;
-  }
-  if (!shaders_.compile_error().empty()) {
-    draw_text(dl, fonts_.bold, ImVec2(p.x, y), kError, "Ошибка компиляции (работает прошлая версия):");
-    y += fonts_.bold->FontSize + 8;
-    draw_text(dl, fonts_.small, ImVec2(p.x, y), kText, shaders_.compile_error().c_str(), w);
-    y += text_size(fonts_.small, shaders_.compile_error().c_str(), w).y + 12;
-  }
-  for (const std::string& warn : shaders_.warnings()) {
-    draw_text(dl, fonts_.small, ImVec2(p.x, y), kWarn, warn.c_str(), w);
-    y += text_size(fonts_.small, warn.c_str(), w).y + 8;
-  }
-  advance_to(p.x, y);
-
-  if (chain) {
-    chain_dirty_ = save_pending_ = true;
-    last_change_s_ = now_s_;
-  }
-  if (values) mark_params();
-}
-
 void Panel::draw() {
   ImGuiIO& io = ImGui::GetIO();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -706,8 +549,7 @@ void Panel::draw() {
     case 0: page_home(); break;
     case 1: page_detail(); break;
     case 2: page_color(); break;
-    case 3: page_tone(); break;
-    default: page_shaders(); break;
+    default: page_tone(); break;
   }
   ImGui::Dummy(ImVec2(1, 40));
   ImGui::EndChild();
@@ -733,21 +575,6 @@ void Panel::draw() {
 bool Panel::tick(double now_s) {
   now_s_ = now_s;
   bool redraw = false;
-
-  // Custom shaders: watch the folder (hot reload) and rebuild the chain.
-  if (now_s - last_scan_s_ >= 1.0) {
-    last_scan_s_ = now_s;
-    if (shaders_.rescan()) {
-      if (ensure_shader_entries()) save_pending_ = true;
-      chain_dirty_ = redraw = true;
-    }
-  }
-  if (chain_dirty_) {
-    shaders_.sync(state_.preset.shaders);
-    chain_dirty_ = false;
-    params_dirty_ = redraw = true;  // parameter slots may have moved
-  }
-  if (params_dirty_ || colour_dirty_) applier_.set_user_params(shaders_.values(state_.preset.shaders));
 
   // The LUT bake is ~36k evaluations; cap it at 30 Hz while dragging.
   if (colour_dirty_ && now_s - last_apply_s_ >= 1.0 / 30.0) {
