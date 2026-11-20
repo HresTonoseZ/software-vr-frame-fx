@@ -120,6 +120,7 @@ if(FRAMEFX_BUILD_OVERLAY)
     overlay/main.cpp
     overlay/panel.cpp
     overlay/gl_context.cpp
+    overlay/png_write.cpp
     overlay/openvr_loader.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp

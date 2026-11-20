@@ -1,4 +1,4 @@
-// Watches ~/.config/framefx/shaders, parses custom shaders, compiles the
+// Watches ~/.local/share/framefx/user/shaders, parses custom shaders, compiles the
 // chain and publishes it to the layer.
 #pragma once
 

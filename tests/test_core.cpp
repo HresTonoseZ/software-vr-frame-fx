@@ -190,7 +190,7 @@ static void test_shm() {
   CHECK(dir != nullptr);
   if (!dir) return;
   setenv("XDG_RUNTIME_DIR", dir, 1);
-  setenv("XDG_CONFIG_HOME", dir, 1);  // no saved state -> neutral, disabled
+  setenv("XDG_DATA_HOME", dir, 1);  // no saved state -> neutral, disabled
 
   Shm* a = shm_open_or_create(shm_init_from_saved_state, nullptr);
   Shm* b = shm_open_or_create(shm_init_from_saved_state, nullptr);

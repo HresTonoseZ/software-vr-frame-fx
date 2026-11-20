@@ -72,7 +72,7 @@
         "additionalProperties": false,
         "required": ["file"],
         "properties": {
-          "file": { "type": "string", "pattern": "^[^/]+\\.glsl$", "description": "Файл в ~/.config/framefx/shaders/." },
+          "file": { "type": "string", "pattern": "^[^/]+\\.glsl$", "description": "Файл в ~/.local/share/framefx/user/shaders/." },
           "enabled": { "type": "boolean" },
           "params": {
             "type": "object",
@@ -87,7 +87,7 @@
       "additionalProperties": false,
       "required": ["file", "mix"],
       "properties": {
-        "file": { "type": "string", "pattern": "\\.cube$", "description": "Путь к .cube относительно ~/.config/framefx/luts/." },
+        "file": { "type": "string", "pattern": "\\.cube$", "description": "Путь к .cube относительно ~/.local/share/framefx/user/luts/." },
         "mix": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     }

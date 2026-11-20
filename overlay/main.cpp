@@ -1,10 +1,11 @@
 // framefx-overlay: SteamVR dashboard panel for FrameFX.
 //
-//   framefx-overlay              run the dashboard overlay (SteamVR starts it)
-//   framefx-overlay --install    register framefx.vrmanifest + auto-launch
-//   framefx-overlay --uninstall  unregister it
-//   framefx-overlay --apply      push current.json into the layer and exit
-//   framefx-overlay --check-shader a.glsl [b.glsl ...]   validate custom shaders
+//   framefx-overlay                      run the dashboard panel
+//   framefx-overlay --install [manifest] register the panel with SteamVR (no auto-launch)
+//   framefx-overlay --uninstall [manifest]
+//   framefx-overlay --apply              push saved settings into the layer and exit
+//   framefx-overlay --check-shader a.glsl [b.glsl ...]
+//   framefx-overlay --snapshot out.png [page]   render the panel to a PNG (no SteamVR needed)
 
 #include <algorithm>
 #include <chrono>
@@ -28,12 +29,12 @@
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "panel.h"
+#include "png_write.h"
 #include "preset.h"
 #include "shader_manager.h"
 
 namespace {
 
-constexpr const char* kAppKey = "framefx.overlay";
 constexpr const char* kOverlayKey = "framefx.dashboard";
 constexpr int kWidth = 1600;
 constexpr int kHeight = 1000;
@@ -48,6 +49,8 @@ std::string manifest_path(int argc, char** argv) {
   return framefx::data_dir() + "/framefx.vrmanifest";
 }
 
+// Registers/unregisters the panel. Deliberately no auto-launch: the user
+// starts the panel themselves.
 int run_utility(bool install, const std::string& manifest) {
   vr::EVRInitError err = vr::VRInitError_None;
   vr::VR_Init(&err, vr::VRApplication_Utility);
@@ -57,14 +60,12 @@ int run_utility(bool install, const std::string& manifest) {
   }
   int rc = 0;
   if (install) {
-    vr::EVRApplicationError e = vr::VRApplications()->AddApplicationManifest(manifest.c_str(), false);
+    const vr::EVRApplicationError e = vr::VRApplications()->AddApplicationManifest(manifest.c_str(), false);
     if (e != vr::VRApplicationError_None) {
       std::fprintf(stderr, "AddApplicationManifest(%s) failed: %d\n", manifest.c_str(), int(e));
       rc = 1;
     } else {
-      e = vr::VRApplications()->SetApplicationAutoLaunch(kAppKey, true);
-      if (e != vr::VRApplicationError_None) std::fprintf(stderr, "SetApplicationAutoLaunch failed: %d\n", int(e));
-      std::printf("registered %s (auto-launch on)\n", manifest.c_str());
+      std::printf("registered %s\n", manifest.c_str());
     }
   } else {
     vr::VRApplications()->RemoveApplicationManifest(manifest.c_str());
@@ -83,45 +84,103 @@ bool take_instance_lock() {
   return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;  // fd stays open for the process lifetime
 }
 
-void setup_imgui() {
+std::string first_readable(const std::vector<std::string>& paths) {
+  for (const std::string& p : paths)
+    if (!p.empty() && access(p.c_str(), R_OK) == 0) return p;
+  return "";
+}
+
+// Fonts: the Steam client's own UI font when available, so the panel matches
+// SteamOS; otherwise a system sans with Cyrillic.
+UiFonts setup_imgui() {
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(float(kWidth), float(kHeight));
 
-  // Cyrillic needs a real TTF; the default ImGui font is ASCII only.
-  const std::string candidates[] = {
-      framefx::data_dir() + "/fonts/ui.ttf",
+  const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+  const std::string steam_fonts = home + "/.local/share/Steam/clientui/fonts/";
+  const std::string regular = first_readable({
+      steam_fonts + "GoNotoKurrent-Regular.ttf",
       "/usr/share/fonts/noto/NotoSans-Regular.ttf",
       "/usr/share/fonts/TTF/DejaVuSans.ttf",
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-      "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-      "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
-  };
-  bool font = false;
-  for (const std::string& f : candidates)
-    if (access(f.c_str(), R_OK) == 0 && io.Fonts->AddFontFromFileTTF(f.c_str(), 30.0f, nullptr,
-                                                                     io.Fonts->GetGlyphRangesCyrillic())) {
-      std::fprintf(stderr, "[framefx-overlay] font %s\n", f.c_str());
-      font = true;
-      break;
-    }
-  if (!font) {
-    std::fprintf(stderr, "[framefx-overlay] no TTF with Cyrillic found; put one at %s/fonts/ui.ttf\n",
-                 framefx::data_dir().c_str());
+      "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+  });
+  std::string bold = first_readable({
+      steam_fonts + "GoNotoKurrent-Bold.ttf",
+      "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+  });
+  if (bold.empty()) bold = regular;
+
+  // Latin + Cyrillic + the few symbols the panel uses (arrows, triangles, ellipsis).
+  static ImVector<ImWchar> ranges;
+  ImFontGlyphRangesBuilder builder;
+  builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+  static const ImWchar extra[] = {0x2010, 0x2027, 0x2190, 0x2193, 0x25B2, 0x25BC, 0};
+  builder.AddRanges(extra);
+  builder.BuildRanges(&ranges);
+
+  UiFonts fonts;
+  if (!regular.empty()) {
+    std::fprintf(stderr, "[framefx-overlay] font %s\n", regular.c_str());
+    fonts.regular = io.Fonts->AddFontFromFileTTF(regular.c_str(), 30.0f, nullptr, ranges.Data);
+    fonts.bold = io.Fonts->AddFontFromFileTTF(bold.c_str(), 30.0f, nullptr, ranges.Data);
+    fonts.title = io.Fonts->AddFontFromFileTTF(bold.c_str(), 46.0f, nullptr, ranges.Data);
+    fonts.small = io.Fonts->AddFontFromFileTTF(regular.c_str(), 24.0f, nullptr, ranges.Data);
+  }
+  if (!fonts.regular || !fonts.bold || !fonts.title || !fonts.small) {
+    std::fprintf(stderr, "[framefx-overlay] no TTF with Cyrillic found, using the built-in font\n");
+    io.Fonts->Clear();
     ImFontConfig cfg;
     cfg.SizePixels = 26.0f;
-    io.Fonts->AddFontDefault(&cfg);
+    fonts.regular = fonts.bold = fonts.title = fonts.small = io.Fonts->AddFontDefault(&cfg);
   }
+  io.FontDefault = fonts.regular;
 
   ImGui::StyleColorsDark();
   ImGuiStyle& st = ImGui::GetStyle();
-  st.ScaleAllSizes(1.6f);
-  st.WindowRounding = 0;
-  st.FrameRounding = 8;
-  st.GrabMinSize = 28;
-  st.Colors[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.12f, 0.97f);
+  st.ScrollbarSize = 10;
+  st.ScrollbarRounding = 5;
+  st.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+  st.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.15f);
+  st.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1, 1, 1, 0.25f);
+  st.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.10f, 0.62f, 1.0f, 1.0f);
   ImGui_ImplOpenGL3_Init("#version 300 es");
+  return fonts;
+}
+
+void render_frame(GlContext& gl, Panel& panel, float dt) {
+  ImGui::GetIO().DeltaTime = dt;
+  ImGui_ImplOpenGL3_NewFrame();
+  ImGui::NewFrame();
+  panel.draw();
+  ImGui::Render();
+  gl.bind_target();
+  glClearColor(0, 0, 0, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+  glFinish();
+}
+
+int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
+  GlContext gl;
+  if (!gl.init(kWidth, kHeight)) return 1;
+  UiFonts fonts = setup_imgui();
+  Panel panel(shm, fonts);
+  panel.prepare_preview();
+  panel.set_page(std::clamp(page, 0, Panel::page_count() - 1));
+  for (int i = 0; i < 3; ++i) render_frame(gl, panel, 1.0f / 60.0f);  // let layout settle
+  std::vector<uint8_t> rgba;
+  gl.read_rgba_top_down(rgba);
+  const bool ok = write_png(out, rgba, kWidth, kHeight);
+  std::fprintf(stderr, ok ? "[framefx-overlay] wrote %s\n" : "[framefx-overlay] cannot write %s\n", out.c_str());
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui::DestroyContext();
+  gl.shutdown();
+  return ok ? 0 : 1;
 }
 
 }  // namespace
@@ -145,6 +204,8 @@ int main(int argc, char** argv) {
     a.apply(shm, framefx::load_state_or_default(), true);
     return 0;
   }
+  if (argc >= 3 && std::strcmp(argv[1], "--snapshot") == 0)
+    return run_snapshot(shm, argv[2], argc >= 4 ? std::atoi(argv[3]) : 0);
 
   if (!take_instance_lock()) {
     std::fprintf(stderr, "[framefx-overlay] already running\n");
@@ -163,7 +224,7 @@ int main(int argc, char** argv) {
     vr::VR_Shutdown();
     return 1;
   }
-  setup_imgui();
+  UiFonts fonts = setup_imgui();
 
   vr::VROverlayHandle_t overlay = vr::k_ulOverlayHandleInvalid, thumb = vr::k_ulOverlayHandleInvalid;
   vr::EVROverlayError oe = vr::VROverlay()->CreateDashboardOverlay(kOverlayKey, "FrameFX", &overlay, &thumb);
@@ -179,8 +240,9 @@ int main(int argc, char** argv) {
   vr::VROverlay()->SetOverlayFlag(overlay, vr::VROverlayFlags_SendVRSmoothScrollEvents, true);
   vr::HmdVector2_t scale{{float(kWidth), float(kHeight)}};
   vr::VROverlay()->SetOverlayMouseScale(overlay, &scale);
-  // GL textures are bottom-up.
-  vr::VRTextureBounds_t bounds{0.0f, 1.0f, 1.0f, 0.0f};
+  // The GL texture is shown the right way up as is (checked on the headset;
+  // flipping the bounds turned the panel upside down).
+  vr::VRTextureBounds_t bounds{0.0f, 0.0f, 1.0f, 1.0f};
   vr::VROverlay()->SetOverlayTextureBounds(overlay, &bounds);
 
   const char* flip_env = std::getenv("FRAMEFX_MOUSE_FLIP");
@@ -188,7 +250,7 @@ int main(int argc, char** argv) {
   bool use_raw = std::getenv("FRAMEFX_OVERLAY_RAW") != nullptr;
   std::vector<uint8_t> raw;
 
-  Panel panel(shm);
+  Panel panel(shm, fonts);
   int redraw_frames = 3;
   double last = now_s();
   bool running = true;
@@ -228,18 +290,8 @@ int main(int argc, char** argv) {
 
     const bool visible = vr::VROverlay()->IsOverlayVisible(overlay);
     if (visible && redraw_frames > 0) {
-      io.DeltaTime = float(std::max(1e-3, t - last));
+      render_frame(gl, panel, float(std::max(1e-3, t - last)));
       last = t;
-      ImGui_ImplOpenGL3_NewFrame();
-      ImGui::NewFrame();
-      panel.draw();
-      ImGui::Render();
-      gl.bind_target();
-      glClearColor(0, 0, 0, 0);
-      glClear(GL_COLOR_BUFFER_BIT);
-      ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-      glFinish();
-
       if (!use_raw) {
         vr::Texture_t tex{reinterpret_cast<void*>(uintptr_t(gl.texture())), vr::TextureType_OpenGL,
                           vr::ColorSpace_Auto};
@@ -248,8 +300,6 @@ int main(int argc, char** argv) {
           std::fprintf(stderr, "[framefx-overlay] SetOverlayTexture failed (%s), using raw upload\n",
                        vr::VROverlay()->GetOverlayErrorNameFromEnum(oe));
           use_raw = true;
-          vr::VRTextureBounds_t straight{0.0f, 0.0f, 1.0f, 1.0f};
-          vr::VROverlay()->SetOverlayTextureBounds(overlay, &straight);
         }
       }
       if (use_raw) {

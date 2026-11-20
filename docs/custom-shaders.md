@@ -1,13 +1,13 @@
 # Свои шейдеры в FrameFX
 
 Свой эффект — это один файл `.glsl` с одной функцией. Положите его в
-`~/.config/framefx/shaders/`, и он появится в панели FrameFX в разделе
+`~/.local/share/framefx/user/shaders/`, и он появится в панели FrameFX в разделе
 «Свои шейдеры» вместе с ползунками. После сохранения файла шейдер
 пересобирается сам, перезапускать ничего не нужно.
 
 ## Быстрый старт
 
-1. При установке примеры копируются в `~/.config/framefx/shaders/`
+1. При установке примеры копируются в `~/.local/share/framefx/user/shaders/`
    (исходники лежат в [shaders/examples](../shaders/examples)).
 2. Откройте файл в редакторе, например через VS Code Remote-SSH к шейдеру
    или `nano` по SSH, и сохраните. Примерно через секунду изменения видны в шлеме.
@@ -16,7 +16,7 @@
 Проверить шейдер без шлема и SteamVR:
 
 ```bash
-~/.local/share/framefx/framefx-overlay --check-shader ~/.config/framefx/shaders/my.glsl
+~/.local/share/framefx/framefx-overlay --check-shader ~/.local/share/framefx/user/shaders/my.glsl
 ```
 
 Команда напишет `OK` и список параметров, либо ошибку с номером строки в вашем файле.

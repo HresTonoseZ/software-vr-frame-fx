@@ -1,55 +1,116 @@
 #!/usr/bin/env bash
 # FrameFX installer for the Steam Frame. Run from the unpacked package:
-#   bash install.sh             install / update
-#   bash install.sh --uninstall remove everything except your settings
-#   bash install.sh --disable   kill switch: layer stays passive (restart SteamVR)
-#   bash install.sh --enable    remove the kill switch and reset the crash guard
+#   bash install.sh                 install / update (settings are kept)
+#   bash install.sh --uninstall     remove FrameFX completely, settings included
+#   bash install.sh --uninstall --keep-settings
+#   bash install.sh --disable       kill switch: layer stays passive (restart SteamVR)
+#   bash install.sh --enable        remove the kill switch, reset the crash guard
 #
-# Everything goes to your home directory; the read-only system partition is
-# never touched and no root is needed.
+# What FrameFX puts on the headset, and nothing else:
+#   ~/.local/share/framefx/                          program, settings (user/), logs (logs/)
+#   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json
+#   one entry in ~/.config/openvr/config/appconfig.json (SteamVR app registration)
+#   $XDG_RUNTIME_DIR/framefx/                        shared state in RAM, gone after reboot
+# No root, the read-only system partition is never touched.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 DATA="$DATA_HOME/framefx"
-LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/framefx"
+USER_DIR="$DATA/user"
+LOGS="$DATA/logs"
+LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_framefx.json"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx"
+OPENVR_CFG="$HOME/.config/openvr/config"
+STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"
+# Locations used by versions before 0.2 (migrated on update, removed on uninstall).
+LEGACY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"
+LEGACY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/framefx"
 
-register_overlay() {
-  if "$DATA/framefx-overlay" --install "$DATA/framefx.vrmanifest"; then
-    echo "Панель FrameFX зарегистрирована в SteamVR (автозапуск включён)."
-  else
-    echo "SteamVR сейчас не запущен, поэтому панель не зарегистрирована."
-    echo "Запустите SteamVR и выполните: $DATA/framefx-overlay --install"
+# Removes our entries from SteamVR's own config files. Works whether or not
+# SteamVR is running; only touches keys that point at FrameFX.
+scrub_steamvr_config() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$OPENVR_CFG" "$DATA" <<'PY' || true
+import json, os, sys
+cfg, data = sys.argv[1], sys.argv[2]
+
+def edit(name, fn):
+    path = os.path.join(cfg, name)
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return
+    if fn(doc):
+        tmp = path + ".framefx-tmp"
+        with open(tmp, "w") as f:
+            json.dump(doc, f, indent=3)
+            f.write("\n")
+        os.replace(tmp, path)
+
+def appconfig(doc):
+    paths = doc.get("manifest_paths")
+    if not isinstance(paths, list):
+        return False
+    keep = [p for p in paths if not (isinstance(p, str) and p.startswith(data + "/"))]
+    doc["manifest_paths"] = keep
+    return len(keep) != len(paths)
+
+def vrsettings(doc):
+    changed = doc.pop("framefx.overlay", None) is not None
+    dash = doc.get("dashboard")
+    if isinstance(dash, dict) and dash.get("lastAccessedExternalOverlayKey") == "framefx.dashboard":
+        del dash["lastAccessedExternalOverlayKey"]
+        changed = True
+    return changed
+
+edit("appconfig.json", appconfig)
+edit("steamvr.vrsettings", vrsettings)
+PY
+}
+
+stop_overlay() { pkill -x framefx-overlay 2>/dev/null || true; }
+
+uninstall() {
+  local keep_settings="$1"
+  if [ -x "$DATA/framefx-overlay" ]; then
+    "$DATA/framefx-overlay" --uninstall "$DATA/framefx.vrmanifest" >/dev/null 2>&1 || true
   fi
+  stop_overlay
+  rm -f "$LAYER_JSON"
+  scrub_steamvr_config
+  rm -rf "$RUNTIME" "$LEGACY_CONF" "$LEGACY_STATE"
+  rm -f "$STEAM_LOG"
+  if [ "$keep_settings" = 1 ] && [ -d "$USER_DIR" ]; then
+    find "$DATA" -mindepth 1 -maxdepth 1 ! -name user -exec rm -rf {} +
+    echo "FrameFX удалён. Настройки оставлены в $USER_DIR."
+  else
+    rm -rf "$DATA"
+    echo "FrameFX удалён полностью."
+  fi
+  echo "Перезапустите SteamVR."
 }
 
 case "${1:-}" in
   --uninstall)
-    if [ -x "$DATA/framefx-overlay" ]; then
-      "$DATA/framefx-overlay" --uninstall "$DATA/framefx.vrmanifest" || echo "SteamVR не запущен: манифест не снят (не страшно)."
-    fi
-    pkill -x framefx-overlay 2>/dev/null || true
-    rm -f "$LAYER_DIR/VkLayer_framefx.json"
-    rm -rf "$DATA"
-    echo "FrameFX удалён. Настройки остались в $CONF. Перезапустите SteamVR."
+    uninstall "$([ "${2:-}" = "--keep-settings" ] && echo 1 || echo 0)"
     exit 0
     ;;
   --disable)
-    mkdir -p "$CONF"
-    touch "$CONF/disable"
-    echo "Слой выключен ($CONF/disable). Перезапустите SteamVR."
+    mkdir -p "$USER_DIR"
+    touch "$USER_DIR/disable"
+    echo "Слой выключен. Перезапустите SteamVR."
     exit 0
     ;;
   --enable)
-    rm -f "$CONF/disable" "$STATE/crashguard"
+    rm -f "$USER_DIR/disable" "$LOGS/crashguard"
     echo "Слой включён, защита от падений сброшена. Перезапустите SteamVR."
     exit 0
     ;;
   "") ;;
   *)
-    echo "usage: $0 [--uninstall|--disable|--enable]" >&2
+    echo "usage: $0 [--uninstall [--keep-settings]|--disable|--enable]" >&2
     exit 2
     ;;
 esac
@@ -61,53 +122,41 @@ for f in framefx-overlay libVkLayer_framefx.so VkLayer_framefx.json.in framefx.v
   [ -f "$SRC/$f" ] || { echo "В пакете нет $f" >&2; exit 1; }
 done
 
-pkill -x framefx-overlay 2>/dev/null || true
-mkdir -p "$DATA/presets" "$LAYER_DIR" "$CONF/presets" "$CONF/luts" "$STATE"
-install -m 755 "$SRC/framefx-overlay" "$DATA/"
-install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/framefx.vrmanifest" "$SRC/icon.png" "$DATA/"
-install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
-install -m 755 "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
+stop_overlay
+mkdir -p "$DATA" "$USER_DIR/presets" "$USER_DIR/luts" "$USER_DIR/shaders" "$LOGS" "$(dirname "$LAYER_JSON")"
 
-# Custom shaders: keep the examples and docs with the install, and seed the
-# user's shaders folder with them once (existing files are never overwritten).
-mkdir -p "$DATA/shader-examples" "$CONF/shaders"
+# Migrate settings from the old layout once.
+if [ -d "$LEGACY_CONF" ]; then
+  cp -rn "$LEGACY_CONF"/. "$USER_DIR"/ 2>/dev/null || true
+  rm -rf "$LEGACY_CONF"
+fi
+rm -rf "$LEGACY_STATE"
+
+# Program files: replace everything except user/ and logs/.
+find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
+install -m 755 "$SRC/framefx-overlay" "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
+install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/framefx.vrmanifest" "$SRC/icon.png" "$DATA/"
+mkdir -p "$DATA/presets" "$DATA/shader-examples"
+install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
 if compgen -G "$SRC/shader-examples/*.glsl" >/dev/null; then
   install -m 644 "$SRC"/shader-examples/*.glsl "$DATA/shader-examples/"
-  if ! compgen -G "$CONF/shaders/*.glsl" >/dev/null; then
-    cp -n "$SRC"/shader-examples/*.glsl "$CONF/shaders/"
-  fi
+  # Seed the user's shader folder once; never overwrite their files.
+  compgen -G "$USER_DIR/shaders/*.glsl" >/dev/null || cp -n "$SRC"/shader-examples/*.glsl "$USER_DIR/shaders/"
 fi
 [ -f "$SRC/custom-shaders.md" ] && install -m 644 "$SRC/custom-shaders.md" "$DATA/"
 
-# Absolute library path: a relative one is resolved against the manifest dir
-# by some loaders and silently fails.
-sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" \
-  > "$LAYER_DIR/VkLayer_framefx.json"
+# Absolute library path: a relative one is resolved differently by loaders.
+sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"
+rm -f "$LOGS/crashguard"
 
-rm -f "$STATE/crashguard"
-
-# A font with Cyrillic for the panel.
-if [ ! -e "$DATA/fonts/ui.ttf" ] && command -v fc-match >/dev/null 2>&1; then
-  font="$(fc-match -f '%{file}' 'sans:lang=ru' 2>/dev/null || true)"
-  if [ -n "$font" ] && [ -f "$font" ]; then
-    mkdir -p "$DATA/fonts"
-    ln -sf "$font" "$DATA/fonts/ui.ttf"
-  fi
+"$DATA/framefx-overlay" --apply >/dev/null 2>&1 || true
+if "$DATA/framefx-overlay" --install "$DATA/framefx.vrmanifest"; then
+  REGISTERED=1
+else
+  REGISTERED=0
 fi
 
-# Push saved settings (if any) into the shared state.
-"$DATA/framefx-overlay" --apply || true
-register_overlay
-
-cat <<EOF
-
-Готово. Установлено в $DATA
-  слой:      $LAYER_DIR/VkLayer_framefx.json
-  настройки: $CONF   (свои пресеты: $CONF/presets, LUT: $CONF/luts)
-  шейдеры:   $CONF/shaders   (как писать: $DATA/custom-shaders.md)
-  журнал:    $STATE/layer.log
-
-Перезапустите SteamVR (или перезагрузите шлем), чтобы vrcompositor подхватил слой.
-По умолчанию обработка выключена: включите её в панели FrameFX в дашборде.
-Аварийно выключить: bash $DATA/install.sh --disable
-EOF
+echo
+echo "FrameFX установлен: $DATA"
+[ "$REGISTERED" = 1 ] || echo "SteamVR не запущен: панель зарегистрируется при следующей установке или командой $DATA/framefx-overlay --install"
+echo "Перезапустите SteamVR. Удалить всё: bash $DATA/install.sh --uninstall"

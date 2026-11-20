@@ -42,11 +42,10 @@ for d in "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d" /etc/vul
 done
 
 section "FrameFX"
-log="${XDG_STATE_HOME:-$HOME/.local/state}/framefx/layer.log"
-if [ -f "$log" ]; then tail -n 25 "$log"; else echo "журнала слоя нет (слой ещё не загружался)"; fi
+logs="${XDG_DATA_HOME:-$HOME/.local/share}/framefx/logs"
+if [ -f "$logs/layer.log" ]; then tail -n 25 "$logs/layer.log"; else echo "журнала слоя нет (слой ещё не загружался)"; fi
 ls -l "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx" 2>/dev/null
-[ -f "${XDG_STATE_HOME:-$HOME/.local/state}/framefx/crashguard" ] &&
-  echo "crashguard: $(cat "${XDG_STATE_HOME:-$HOME/.local/state}/framefx/crashguard")"
+[ -f "$logs/crashguard" ] && echo "crashguard: $(cat "$logs/crashguard")"
 
 section "OpenVR runtime library"
 for f in /opt/steamvr/bin/linuxarm64/libopenvr_api.so \

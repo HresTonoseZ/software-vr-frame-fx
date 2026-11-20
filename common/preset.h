@@ -50,7 +50,7 @@ struct Preset {
   bool shaders_specified = false;        // the JSON had a "shaders" key
 };
 
-// Everything the overlay persists between runs (~/.config/framefx/current.json).
+// Everything the overlay persists between runs (~/.local/share/framefx/user/current.json).
 struct RuntimeState {
   bool enabled = true;
   bool bypass_right = false;  // A/B comparison
@@ -73,15 +73,15 @@ bool write_text_file_atomic(const std::string& path, const std::string& text);
 
 Params make_params(const RuntimeState& s);
 
-// Directories (XDG). All return paths without a trailing slash.
-std::string config_dir();      // ~/.config/framefx
-std::string user_presets_dir();  // ~/.config/framefx/presets
-std::string luts_dir();          // ~/.config/framefx/luts
-std::string shaders_dir();       // ~/.config/framefx/shaders
-std::string state_file();        // ~/.config/framefx/current.json
-std::string kill_switch_file();  // ~/.config/framefx/disable
-std::string log_dir();           // ~/.local/state/framefx
-std::string data_dir();          // ~/.local/share/framefx (install dir)
+// Directories. Everything is inside data_dir(); no trailing slashes.
+std::string data_dir();          // ~/.local/share/framefx (program files)
+std::string config_dir();        // .../framefx/user (settings, survives updates)
+std::string user_presets_dir();  // .../framefx/user/presets
+std::string luts_dir();          // .../framefx/user/luts
+std::string shaders_dir();       // .../framefx/user/shaders
+std::string state_file();        // .../framefx/user/current.json
+std::string kill_switch_file();  // .../framefx/user/disable
+std::string log_dir();           // .../framefx/logs
 
 bool make_dirs(const std::string& path);
 

@@ -12,9 +12,9 @@
 // Safety
 //  * Only activates in processes listed in FRAMEFX_TARGETS (default
 //    "vrcompositor"); everywhere else every call goes straight through.
-//  * ~/.config/framefx/disable or FRAMEFX_DISABLE=1 turns it off.
+//  * ~/.local/share/framefx/user/disable or FRAMEFX_DISABLE=1 turns it off.
 //  * Crash guard: after 3 starts that did not reach ~900 presented frames,
-//    the layer stays passive until ~/.local/state/framefx/crashguard is removed.
+//    the layer stays passive until ~/.local/share/framefx/logs/crashguard is removed.
 //  * Any setup failure leaves that swapchain unmanaged (untouched).
 
 #include <algorithm>

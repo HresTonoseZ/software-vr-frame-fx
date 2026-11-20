@@ -22,7 +22,7 @@ $target = "$User@$FrameHost"
 if ($Probe) {
   scp "$PSScriptRoot\probe.sh" "${target}:/tmp/framefx-probe.sh"
   if ($LASTEXITCODE -ne 0) { throw "scp failed" }
-  ssh $target 'bash /tmp/framefx-probe.sh'
+  ssh $target 'bash /tmp/framefx-probe.sh; rm -f /tmp/framefx-probe.sh'
   exit $LASTEXITCODE
 }
 
@@ -41,5 +41,6 @@ Write-Host "Package: $Package -> $target"
 
 scp $Package "${target}:/tmp/framefx-pkg.tar.gz"
 if ($LASTEXITCODE -ne 0) { throw "scp failed" }
-ssh $target 'set -e; rm -rf ~/framefx-pkg; mkdir -p ~/framefx-pkg; tar -xzf /tmp/framefx-pkg.tar.gz -C ~/framefx-pkg; bash ~/framefx-pkg/framefx/install.sh'
+# Unpack in /tmp (RAM) and remove the package afterwards: nothing is left in home.
+ssh $target 'rm -rf /tmp/framefx-pkg; mkdir -p /tmp/framefx-pkg; tar -xzf /tmp/framefx-pkg.tar.gz -C /tmp/framefx-pkg && bash /tmp/framefx-pkg/framefx/install.sh; rc=$?; rm -rf /tmp/framefx-pkg /tmp/framefx-pkg.tar.gz ~/framefx-pkg; exit $rc'
 exit $LASTEXITCODE

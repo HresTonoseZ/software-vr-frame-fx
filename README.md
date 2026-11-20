@@ -32,7 +32,7 @@
 Свой эффект — это файл `.glsl` с одной функцией
 `vec3 fx_effect(vec3 color, FxContext ctx)` и аннотациями `// @param`, по
 которым в панели появляются ползунки. Положите файл в
-`~/.config/framefx/shaders/`: панель скомпилирует его (glslang) и подхватит
+`~/.local/share/framefx/user/shaders/`: панель скомпилирует его (glslang) и подхватит
 изменения сразу после сохранения. Все включённые шейдеры выполняются в том же
 единственном проходе, что и встроенные эффекты.
 
@@ -86,28 +86,46 @@ python3, glslangValidator, заголовки EGL и GLES (библиотеку 
    .\packaging\deploy.ps1 -FrameHost frame.local
    ```
    Можно и вручную: распакуйте архив на шлеме и выполните `bash framefx/install.sh`.
-4. Перезапустите SteamVR. В дашборде появится **FrameFX**. После установки
-   обработка выключена: включите её и выберите пресет.
+4. Перезапустите SteamVR. Панель FrameFX регистрируется в SteamVR, но
+   **сама не запускается**: включайте её сами (в настройках SteamVR среди
+   оверлеев при запуске или командой `~/.local/share/framefx/framefx-overlay`).
+   Слой работает и без запущенной панели, с последними сохранёнными настройками.
+   После установки обработка выключена.
 
-Все файлы ставятся в домашний каталог, root не нужен:
+## Что FrameFX оставляет на шлеме
+
+Только это, без root и без изменений системного раздела:
 
 | Что | Где |
 |---|---|
-| Программа, слой, встроенные пресеты | `~/.local/share/framefx/` |
+| Всё своё: программа, настройки (`user/`), журналы (`logs/`) | `~/.local/share/framefx/` |
 | Манифест слоя | `~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json` |
-| Настройки, свои пресеты, LUT, шейдеры | `~/.config/framefx/` (`current.json`, `presets/`, `luts/*.cube`, `shaders/*.glsl`) |
-| Журнал слоя | `~/.local/state/framefx/layer.log` |
+| Регистрация панели | одна строка в `~/.config/openvr/config/appconfig.json` |
+| Общее состояние в памяти (исчезает после перезагрузки) | `/run/user/1000/framefx/` |
+
+Установочный архив распаковывается в `/tmp` (оперативная память) и удаляется
+сразу после установки.
+
+**Удаление убирает всё перечисленное**, включая настройки, запись в
+`appconfig.json`, ключ FrameFX в `steamvr.vrsettings` и журнал SteamVR
+`vrclient_framefx-overlay.txt`:
+
+```powershell
+.\packaging\deploy.ps1 -Uninstall
+```
+
+На самом шлеме: `bash ~/.local/share/framefx/install.sh --uninstall`
+(с `--keep-settings`, чтобы оставить настройки).
 
 ## Защита
 
 * **Аварийный выключатель:** `bash ~/.local/share/framefx/install.sh --disable`
-  (создаёт `~/.config/framefx/disable`), потом перезапустите SteamVR.
+  (создаёт `~/.local/share/framefx/user/disable`), потом перезапустите SteamVR.
   Включить обратно: `--enable`. Ещё один вариант — переменная `FRAMEFX_DISABLE=1`.
 * **Защита от падений:** если SteamVR трижды подряд не продержался примерно
   900 кадров с FrameFX, слой перестаёт работать до `--enable`. Это важно:
   `steamvr-health-check` после серии падений SteamVR может удалить `~/.local/share/Steam`.
 * При любой ошибке настройки swapchain он остаётся необработанным.
-* Удаление: `.\packaging\deploy.ps1 -Uninstall`.
 
 ## Нагрузка
 

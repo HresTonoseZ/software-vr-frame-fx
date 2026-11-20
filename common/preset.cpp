@@ -224,13 +224,15 @@ static std::string xdg(const char* var, const char* fallback_rel) {
   return home() + "/" + fallback_rel;
 }
 
-std::string config_dir() { return xdg("XDG_CONFIG_HOME", ".config") + "/framefx"; }
+// Everything FrameFX owns lives under one folder (data_dir), so uninstalling
+// is a single rm -rf plus the layer manifest and the SteamVR registration.
+std::string config_dir() { return data_dir() + "/user"; }
 std::string user_presets_dir() { return config_dir() + "/presets"; }
 std::string luts_dir() { return config_dir() + "/luts"; }
 std::string shaders_dir() { return config_dir() + "/shaders"; }
 std::string state_file() { return config_dir() + "/current.json"; }
 std::string kill_switch_file() { return config_dir() + "/disable"; }
-std::string log_dir() { return xdg("XDG_STATE_HOME", ".local/state") + "/framefx"; }
+std::string log_dir() { return data_dir() + "/logs"; }
 std::string data_dir() { return xdg("XDG_DATA_HOME", ".local/share") + "/framefx"; }
 
 bool make_dirs(const std::string& path) {

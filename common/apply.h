@@ -32,7 +32,7 @@ class StateApplier {
   std::array<float, kMaxUserParams> user_{};
 };
 
-// Reads ~/.config/framefx/current.json. Without it returns a disabled,
+// Reads ~/.local/share/framefx/user/current.json. Without it returns a disabled,
 // neutral state so that a fresh install changes nothing on screen.
 RuntimeState load_state_or_default();
 
