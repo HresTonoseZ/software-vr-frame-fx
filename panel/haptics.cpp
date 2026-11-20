@@ -108,6 +108,11 @@ void Haptics::pump(double now_s) {
     char name[256] = {};
     vr::EVROverlayError err = vr::VROverlayError_None;
     vr::VROverlay()->GetOverlayName(overlay_, name, sizeof(name), &err);
+    const bool visible = vr::VROverlay()->IsOverlayVisible(overlay_);
+    if (visible != last_visible_) {
+      std::fprintf(stderr, "[framefx] vr: panel overlay %s\n", visible ? "visible" : "hidden");
+      last_visible_ = visible;
+    }
     if (err == vr::VROverlayError_UnknownOverlay || err == vr::VROverlayError_InvalidHandle) {
       std::fprintf(stderr, "[framefx] haptics: panel overlay closed\n");
       overlay_ = 0;

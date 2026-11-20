@@ -41,4 +41,5 @@ class Haptics {
   bool by_name_ = false;  // overlay_ was matched by its name, so it really is ours
   bool closed_ = false;
   double next_check_s_ = 0;
+  bool last_visible_ = false;
 };

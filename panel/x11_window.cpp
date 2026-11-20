@@ -293,8 +293,18 @@ bool X11Window::pump(ImGuiIO& io, bool* had_input) {
         break;
       case PropertyNotify: {
         char* name = XGetAtomName(dpy, e.xproperty.atom);
-        std::fprintf(stderr, "[framefx] x11: property %s %s\n", name ? name : "?",
-                     e.xproperty.state == PropertyDelete ? "deleted" : "changed");
+        long value = -1;  // first 32-bit item, e.g. the WM_STATE state (1 normal, 3 iconic, 0 withdrawn)
+        Atom type = 0;
+        int format = 0;
+        unsigned long count = 0, after = 0;
+        unsigned char* data = nullptr;
+        if (e.xproperty.state != PropertyDelete &&
+            XGetWindowProperty(dpy, win_, e.xproperty.atom, 0, 1, False, AnyPropertyType, &type, &format, &count,
+                               &after, &data) == Success && data && format == 32 && count)
+          value = *reinterpret_cast<long*>(data);
+        if (data) XFree(data);
+        std::fprintf(stderr, "[framefx] x11: property %s %s = %ld\n", name ? name : "?",
+                     e.xproperty.state == PropertyDelete ? "deleted" : "changed", value);
         if (name) XFree(name);
         break;
       }
