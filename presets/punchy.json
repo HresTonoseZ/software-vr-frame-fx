@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "Punchy",
-  "description": "Strong contrast and saturated colour with deep blacks. Makes flat-looking games pop.",
+  "description": "Strong contrast and saturated colour.",
   "sharpen": { "strength": 0.6, "center_weight": 0.5, "anti_halo": 0.5 },
   "levels": { "black": 0.025, "white": 0.98, "gamma": 1 },
   "color": { "exposure": 0, "contrast": 0.45, "saturation": 0.25, "vibrance": 0.3, "temperature": 0, "tint": 0, "blue_filter": 0 },

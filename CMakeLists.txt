@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(framefx VERSION 0.3.0 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
-option(FRAMEFX_BUILD_OVERLAY "Build the SteamVR dashboard overlay" ON)
+option(FRAMEFX_BUILD_PANEL "Build the settings panel" ON)
 option(FRAMEFX_BUILD_TESTS "Build unit tests for the shared core" ON)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -69,45 +69,38 @@ if(FRAMEFX_BUILD_LAYER)
   install(FILES layer/VkLayer_framefx.json.in DESTINATION .)
 endif()
 
-# ------------------------------------------------------------- overlay --
-if(FRAMEFX_BUILD_OVERLAY)
-  # Headers only (SOURCE_SUBDIR points nowhere so nothing is built); the
-  # OpenVR runtime library is loaded from the installed SteamVR at runtime.
-  FetchContent_Declare(openvr
-    GIT_REPOSITORY https://github.com/ValveSoftware/openvr.git
-    GIT_TAG v2.5.1
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR headers-only)
+# --------------------------------------------------------------- panel --
+if(FRAMEFX_BUILD_PANEL)
   FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.5
     GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(openvr imgui)
+  FetchContent_MakeAvailable(imgui)
 
+  find_package(X11 REQUIRED)
   find_library(EGL_LIB EGL REQUIRED)
   find_library(GLES_LIB GLESv2 REQUIRED)
 
-  add_executable(framefx-overlay
-    overlay/main.cpp
-    overlay/panel.cpp
-    overlay/gl_context.cpp
-    overlay/png_write.cpp
-    overlay/openvr_loader.cpp
+  add_executable(framefx-panel
+    panel/main.cpp
+    panel/panel.cpp
+    panel/x11_window.cpp
+    panel/gl_context.cpp
+    panel/png_write.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
-  target_include_directories(framefx-overlay PRIVATE
-    overlay ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${openvr_SOURCE_DIR}/headers)
-  target_compile_definitions(framefx-overlay PRIVATE IMGUI_IMPL_OPENGL_ES3)
-  target_link_libraries(framefx-overlay PRIVATE framefx_core ${EGL_LIB} ${GLES_LIB} ${CMAKE_DL_LIBS})
-  target_link_options(framefx-overlay PRIVATE -static-libstdc++ -static-libgcc)
+  target_include_directories(framefx-panel PRIVATE panel ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${X11_INCLUDE_DIR})
+  # EGL_NO_X11: keep Xlib's macros out of every file that includes EGL.
+  target_compile_definitions(framefx-panel PRIVATE IMGUI_IMPL_OPENGL_ES3 EGL_NO_X11)
+  target_link_libraries(framefx-panel PRIVATE framefx_core ${X11_LIBRARIES} ${EGL_LIB} ${GLES_LIB})
+  target_link_options(framefx-panel PRIVATE -static-libstdc++ -static-libgcc)
 
-  install(TARGETS framefx-overlay RUNTIME DESTINATION .)
-  install(FILES overlay/framefx.vrmanifest overlay/icon.png DESTINATION .)
+  install(TARGETS framefx-panel RUNTIME DESTINATION .)
+  install(FILES panel/icon.png DESTINATION .)
 endif()
-
 install(DIRECTORY presets/ DESTINATION presets FILES_MATCHING PATTERN "*.json")
 install(PROGRAMS packaging/install.sh packaging/probe.sh DESTINATION .)
 

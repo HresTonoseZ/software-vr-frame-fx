@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "Cinema",
-  "description": "Cinematic teal-orange: cool shadows, warm highlights, muted saturation. For VR video and story games.",
+  "description": "Teal-orange film look, softer colour.",
   "sharpen": { "strength": 0.15, "center_weight": 0.5, "anti_halo": 0.5 },
   "levels": { "black": 0.02, "white": 0.98, "gamma": 0.97 },
   "color": { "exposure": 0, "contrast": 0.18, "saturation": -0.12, "vibrance": 0.05, "temperature": 0.04, "tint": 0, "blue_filter": 0 },

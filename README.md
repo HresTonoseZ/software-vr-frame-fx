@@ -1,7 +1,7 @@
 # FrameFX
 
 Post-processing for the **whole Steam Frame image** (sharpening, colour, levels)
-with a Steam-style panel in the SteamVR dashboard.
+and a Steam-style settings window.
 
 ![FrameFX panel](docs/screenshot.png)
 
@@ -18,7 +18,7 @@ with a Steam-style panel in the SteamVR dashboard.
 
 1. Headset: **Settings → System → Developer Mode**, set a password, enable SSH.
 2. PC: double-click **`Install.bat`** and enter the headset address (Enter = `frame.local`).
-3. Restart SteamVR and open **FrameFX** from the **+** menu.
+3. Restart SteamVR and open **FrameFX** from the **+** menu: it opens as a normal window (close and keyboard buttons on its bar).
 
 To remove it, run **`Uninstall.bat`**: it deletes every file FrameFX created.
 
@@ -27,7 +27,7 @@ To remove it, run **`Uninstall.bat`**: it deletes every file FrameFX created.
 An implicit Vulkan layer in `vrcompositor` hands the compositor shadow images and
 appends one full-screen pass (debanding → CAS → 3D LUT → dithering) to the
 compositor's own GPU submit. Colour controls are baked into the LUT on the CPU,
-so they cost nothing on the GPU. The panel (`framefx-overlay`) talks to the layer
+so they cost nothing on the GPU. The settings window (`framefx-panel`) talks to the layer
 through shared memory.
 
 ## Safety
@@ -39,4 +39,4 @@ A crash guard switches the layer off after three failed SteamVR starts.
 
 CI cross-compiles every push and publishes the package to the `builds` branch.
 Local builds: `bash packaging/package.sh` (aarch64) or `packaging\build.ps1` (Docker).
-`framefx-overlay --snapshot out.png [page]` renders the panel without a headset.
+`framefx-panel --snapshot out.png [page]` renders the panel without a headset.

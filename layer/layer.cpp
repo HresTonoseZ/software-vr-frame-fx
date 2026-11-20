@@ -15,7 +15,7 @@
 //    could not be matched, the pass runs as a separate submit right before
 //    present ("separate" mode, the fallback).
 //  * Parameters and the baked colour LUT come from shared memory written by
-//    framefx-overlay (see common/framefx_shm.h).
+//    framefx-panel (see common/framefx_shm.h).
 //
 // Safety
 //  * Only activates in processes listed in FRAMEFX_TARGETS (default

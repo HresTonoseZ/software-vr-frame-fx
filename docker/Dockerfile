@@ -7,7 +7,7 @@
 FROM --platform=linux/arm64 debian:bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build git ca-certificates xz-utils python3 \
-      glslang-tools libegl-dev libgles-dev \
+      glslang-tools libegl-dev libgles-dev libx11-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .

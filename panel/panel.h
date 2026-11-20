@@ -1,7 +1,6 @@
 // The FrameFX settings panel (Dear ImGui, styled after the Steam Frame UI).
 #pragma once
 
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -19,14 +18,7 @@ struct UiFonts {
 
 class Panel {
  public:
-  // Opens a text keyboard (SteamVR's in VR). Returns false if none is available.
-  using TextRequest = std::function<bool(const std::string& prompt, const std::string& initial)>;
-
   Panel(framefx::Shm* shm, const UiFonts& fonts);
-
-  void set_text_request(TextRequest f) { text_request_ = std::move(f); }
-  void on_text_entered(const std::string& text);
-  void on_text_cancelled() { pending_ = Pending::None; }
 
   // Builds the ImGui frame. Call between ImGui::NewFrame() and ImGui::Render().
   void draw();
@@ -45,7 +37,7 @@ class Panel {
     std::string path;
     bool user = false;
   };
-  enum class Pending { None, SaveNew, Rename };
+  enum class Naming { Idle, SaveNew, Rename };
 
   // Pages.
   void draw_sidebar(float width, float height);
@@ -55,6 +47,7 @@ class Panel {
   void page_tone();
   void preset_grid(bool user);
   void preset_actions();
+  void naming_dialog();
 
   // Steam-style widgets. Each returns true when the value changed / was clicked.
   bool slider_row(const char* label, const char* desc, float* v, const framefx::Range& r, const char* fmt,
@@ -77,7 +70,7 @@ class Panel {
   void save_changes();
   void rename_current(const std::string& name);
   void delete_current();
-  void ask_name(Pending what, const std::string& initial);
+  void ask_name(Naming what, const std::string& initial);
 
   void mark_colour();
   void mark_params();
@@ -90,8 +83,9 @@ class Panel {
   framefx::RuntimeState state_;
   framefx::Preset loaded_;  // the preset file's settings, to detect edits
   std::vector<PresetEntry> presets_;
-  TextRequest text_request_;
-  Pending pending_ = Pending::None;
+  Naming naming_ = Naming::Idle;
+  bool naming_open_ = false;  // the popup still has to be opened this frame
+  char name_buf_[64] = {};
   int page_ = 0;
 
   bool colour_dirty_ = true;

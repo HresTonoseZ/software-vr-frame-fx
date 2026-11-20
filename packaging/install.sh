@@ -9,7 +9,6 @@
 # What FrameFX puts on the headset, and nothing else:
 #   ~/.local/share/framefx/                          program, settings (user/), logs (logs/)
 #   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json
-#   one entry in ~/.config/openvr/config/appconfig.json (SteamVR app registration)
 #   ~/.local/share/applications/framefx.desktop     launcher (Steam Frame "+" menu, app menu)
 #   ~/Desktop/FrameFX.desktop                        desktop shortcut
 #   $XDG_RUNTIME_DIR/framefx/                        shared state in RAM, gone after reboot
@@ -23,18 +22,22 @@ USER_DIR="$DATA/user"
 LOGS="$DATA/logs"
 LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_framefx.json"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx"
-OPENVR_CFG="$HOME/.config/openvr/config"
 APP_LAUNCHER="$DATA_HOME/applications/framefx.desktop"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 DESKTOP_LAUNCHER="$DESKTOP_DIR/FrameFX.desktop"
-STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"
-# Locations used by versions before 0.2 (migrated on update, removed on uninstall).
+
+# Leftovers of older versions, cleaned on install and uninstall: the SteamVR
+# dashboard registration (until 0.4), settings outside the program folder
+# (until 0.2), removed features.
+OPENVR_CFG="$HOME/.config/openvr/config"
+LEGACY_STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"
 LEGACY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"
 LEGACY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/framefx"
 
-# Removes our entries from SteamVR's own config files. Works whether or not
-# SteamVR is running; only touches keys that point at FrameFX.
-scrub_steamvr_config() {
+# Removes FrameFX entries from SteamVR's config files (left by versions that
+# registered a dashboard overlay). Only touches keys that point at FrameFX.
+scrub_legacy_steamvr() {
+  rm -f "$LEGACY_STEAM_LOG"
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - "$OPENVR_CFG" "$DATA" <<'PY' || true
 import json, os, sys
@@ -75,10 +78,9 @@ edit("steamvr.vrsettings", vrsettings)
 PY
 }
 
-stop_overlay() { pkill -x framefx-overlay 2>/dev/null || true; }
+stop_panel() { pkill -x framefx-panel 2>/dev/null || true; pkill -x framefx-overlay 2>/dev/null || true; }
 
-# Launcher for the app menu (also listed under "+" in the Steam Frame dashboard)
-# and a desktop shortcut. Starting it opens the FrameFX panel in the dashboard.
+# App menu entry (listed under "+" in the Steam Frame dashboard) and a desktop shortcut.
 write_launchers() {
   mkdir -p "$(dirname "$APP_LAUNCHER")"
   cat > "$APP_LAUNCHER" <<EOF
@@ -87,7 +89,7 @@ Type=Application
 Name=FrameFX
 GenericName=Image post-processing
 Comment=Sharpness, levels and colour for the whole headset image
-Exec=$DATA/framefx-overlay
+Exec=$DATA/framefx-panel
 Icon=$DATA/icon.png
 Terminal=false
 Categories=Utility;Graphics;
@@ -98,25 +100,14 @@ EOF
     cp "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
     chmod 755 "$DESKTOP_LAUNCHER"  # KDE only runs executable desktop files
   fi
-  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$APP_LAUNCHER")" 2>/dev/null || true
-}
-
-remove_launchers() {
-  rm -f "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
-  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$APP_LAUNCHER")" 2>/dev/null || true
 }
 
 uninstall() {
   local keep_settings="$1"
-  if [ -x "$DATA/framefx-overlay" ]; then
-    "$DATA/framefx-overlay" --uninstall "$DATA/framefx.vrmanifest" >/dev/null 2>&1 || true
-  fi
-  stop_overlay
-  rm -f "$LAYER_JSON"
-  remove_launchers
-  scrub_steamvr_config
+  stop_panel
+  rm -f "$LAYER_JSON" "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
+  scrub_legacy_steamvr
   rm -rf "$RUNTIME" "$LEGACY_CONF" "$LEGACY_STATE"
-  rm -f "$STEAM_LOG"
   if [ "$keep_settings" = 1 ] && [ -d "$USER_DIR" ]; then
     find "$DATA" -mindepth 1 -maxdepth 1 ! -name user -exec rm -rf {} +
     echo "FrameFX removed. Settings kept in $USER_DIR."
@@ -153,27 +144,25 @@ esac
 if [ "$(uname -m)" != "aarch64" ]; then
   echo "Warning: this is not aarch64 ($(uname -m)). The package is built for the Steam Frame." >&2
 fi
-for f in framefx-overlay libVkLayer_framefx.so VkLayer_framefx.json.in framefx.vrmanifest icon.png; do
+for f in framefx-panel libVkLayer_framefx.so VkLayer_framefx.json.in icon.png; do
   [ -f "$SRC/$f" ] || { echo "The package is missing $f" >&2; exit 1; }
 done
 
-stop_overlay
+stop_panel
 mkdir -p "$DATA" "$USER_DIR/presets" "$LOGS" "$(dirname "$LAYER_JSON")"
-# Folders of removed features (custom shaders, .cube LUTs).
-rm -rf "$USER_DIR/shaders"
-rm -rf "$USER_DIR/luts"
 
-# Migrate settings from the old layout once.
+# Clean up after older versions.
+scrub_legacy_steamvr
+rm -rf "$USER_DIR/shaders" "$USER_DIR/luts" "$LEGACY_STATE"
 if [ -d "$LEGACY_CONF" ]; then
   cp -rn "$LEGACY_CONF"/. "$USER_DIR"/ 2>/dev/null || true
   rm -rf "$LEGACY_CONF"
 fi
-rm -rf "$LEGACY_STATE"
 
 # Program files: replace everything except user/ and logs/.
 find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
-install -m 755 "$SRC/framefx-overlay" "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
-install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/framefx.vrmanifest" "$SRC/icon.png" "$DATA/"
+install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
+install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/icon.png" "$DATA/"
 mkdir -p "$DATA/presets"
 install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
 
@@ -181,15 +170,8 @@ install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
 sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"
 rm -f "$LOGS/crashguard"
 write_launchers
-
-"$DATA/framefx-overlay" --apply >/dev/null 2>&1 || true
-if "$DATA/framefx-overlay" --install "$DATA/framefx.vrmanifest"; then
-  REGISTERED=1
-else
-  REGISTERED=0
-fi
+"$DATA/framefx-panel" --apply >/dev/null 2>&1 || true
 
 echo
 echo "FrameFX installed: $DATA"
-[ "$REGISTERED" = 1 ] || echo "SteamVR is not running: the panel will be registered on the next install, or run $DATA/framefx-overlay --install"
-echo "Restart SteamVR. Remove everything: bash $DATA/install.sh --uninstall"
+echo "Restart SteamVR, then open FrameFX from the + menu. Remove everything: bash $DATA/install.sh --uninstall"

@@ -19,7 +19,7 @@ bool GlContext::init(int width, int height) {
     dpy_ = get_platform_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
   if (dpy_ == EGL_NO_DISPLAY) dpy_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (dpy_ == EGL_NO_DISPLAY || !eglInitialize(dpy_, nullptr, nullptr)) {
-    std::fprintf(stderr, "[framefx-overlay] EGL init failed: 0x%x\n", eglGetError());
+    std::fprintf(stderr, "[framefx] EGL init failed: 0x%x\n", eglGetError());
     return false;
   }
   if (!eglBindAPI(EGL_OPENGL_ES_API)) return false;
@@ -29,13 +29,13 @@ bool GlContext::init(int width, int height) {
   EGLConfig cfg = nullptr;
   EGLint n = 0;
   if (!eglChooseConfig(dpy_, cfg_attr, &cfg, 1, &n) || n < 1) {
-    std::fprintf(stderr, "[framefx-overlay] no GLES3 EGL config\n");
+    std::fprintf(stderr, "[framefx] no GLES3 EGL config\n");
     return false;
   }
   const EGLint ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   ctx_ = eglCreateContext(dpy_, cfg, EGL_NO_CONTEXT, ctx_attr);
   if (ctx_ == EGL_NO_CONTEXT || !eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_)) {
-    std::fprintf(stderr, "[framefx-overlay] EGL context failed: 0x%x\n", eglGetError());
+    std::fprintf(stderr, "[framefx] EGL context failed: 0x%x\n", eglGetError());
     return false;
   }
 
@@ -48,10 +48,10 @@ bool GlContext::init(int width, int height) {
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_, 0);
   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-    std::fprintf(stderr, "[framefx-overlay] framebuffer incomplete\n");
+    std::fprintf(stderr, "[framefx] framebuffer incomplete\n");
     return false;
   }
-  std::fprintf(stderr, "[framefx-overlay] GL: %s / %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  std::fprintf(stderr, "[framefx] GL: %s / %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
   return true;
 }
 

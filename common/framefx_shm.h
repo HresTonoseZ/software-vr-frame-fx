@@ -1,4 +1,4 @@
-// Shared state between framefx-overlay (writer of params/LUT) and
+// Shared state between framefx-panel (writer of params/LUT) and
 // VkLayer_framefx inside vrcompositor (reader of params/LUT, writer of stats).
 //
 // Lives in a file mmap'ed from $XDG_RUNTIME_DIR/framefx/state (tmpfs), so it

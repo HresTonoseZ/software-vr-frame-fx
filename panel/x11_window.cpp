@@ -1,0 +1,257 @@
+#include "x11_window.h"
+
+#include <EGL/eglext.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <sys/select.h>
+
+#include <cfloat>
+#include <clocale>
+#include <cstdio>
+
+#include "imgui.h"
+
+#ifndef EGL_PLATFORM_X11_KHR
+#define EGL_PLATFORM_X11_KHR 0x31D5
+#endif
+
+namespace {
+
+ImGuiKey to_imgui_key(KeySym k) {
+  switch (k) {
+    case XK_Tab: return ImGuiKey_Tab;
+    case XK_Left: return ImGuiKey_LeftArrow;
+    case XK_Right: return ImGuiKey_RightArrow;
+    case XK_Up: return ImGuiKey_UpArrow;
+    case XK_Down: return ImGuiKey_DownArrow;
+    case XK_Prior: return ImGuiKey_PageUp;
+    case XK_Next: return ImGuiKey_PageDown;
+    case XK_Home: return ImGuiKey_Home;
+    case XK_End: return ImGuiKey_End;
+    case XK_Insert: return ImGuiKey_Insert;
+    case XK_Delete: return ImGuiKey_Delete;
+    case XK_BackSpace: return ImGuiKey_Backspace;
+    case XK_space: return ImGuiKey_Space;
+    case XK_Return: return ImGuiKey_Enter;
+    case XK_KP_Enter: return ImGuiKey_KeypadEnter;
+    case XK_Escape: return ImGuiKey_Escape;
+    case XK_a: case XK_A: return ImGuiKey_A;
+    case XK_c: case XK_C: return ImGuiKey_C;
+    case XK_v: case XK_V: return ImGuiKey_V;
+    case XK_x: case XK_X: return ImGuiKey_X;
+    case XK_y: case XK_Y: return ImGuiKey_Y;
+    case XK_z: case XK_Z: return ImGuiKey_Z;
+    default: return ImGuiKey_None;
+  }
+}
+
+void send_modifiers(ImGuiIO& io, unsigned int state) {
+  io.AddKeyEvent(ImGuiMod_Ctrl, (state & ControlMask) != 0);
+  io.AddKeyEvent(ImGuiMod_Shift, (state & ShiftMask) != 0);
+  io.AddKeyEvent(ImGuiMod_Alt, (state & Mod1Mask) != 0);
+}
+
+}  // namespace
+
+bool X11Window::open(int width, int height, const char* title) {
+  std::setlocale(LC_CTYPE, "");  // for UTF-8 text input
+  Display* dpy = XOpenDisplay(nullptr);
+  if (!dpy) {
+    std::fprintf(stderr, "[framefx] cannot open the X display (is DISPLAY set?)\n");
+    return false;
+  }
+  dpy_ = dpy;
+
+  auto get_platform_display =
+      reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+  if (get_platform_display) egl_dpy_ = get_platform_display(EGL_PLATFORM_X11_KHR, dpy, nullptr);
+  if (egl_dpy_ == EGL_NO_DISPLAY) egl_dpy_ = eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(dpy));
+  if (egl_dpy_ == EGL_NO_DISPLAY || !eglInitialize(egl_dpy_, nullptr, nullptr) || !eglBindAPI(EGL_OPENGL_ES_API)) {
+    std::fprintf(stderr, "[framefx] EGL init failed: 0x%x\n", eglGetError());
+    return false;
+  }
+  const EGLint cfg_attr[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+  EGLConfig cfg = nullptr;
+  EGLint n = 0;
+  if (!eglChooseConfig(egl_dpy_, cfg_attr, &cfg, 1, &n) || n < 1) {
+    std::fprintf(stderr, "[framefx] no suitable EGL config\n");
+    return false;
+  }
+
+  // The X window must use the visual that matches the EGL config.
+  EGLint visual_id = 0;
+  eglGetConfigAttrib(egl_dpy_, cfg, EGL_NATIVE_VISUAL_ID, &visual_id);
+  XVisualInfo tmpl{};
+  tmpl.visualid = VisualID(visual_id);
+  int nvis = 0;
+  XVisualInfo* vi = XGetVisualInfo(dpy, VisualIDMask, &tmpl, &nvis);
+  const Window root = DefaultRootWindow(dpy);
+  XSetWindowAttributes swa{};
+  swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
+                   PointerMotionMask | StructureNotifyMask | FocusChangeMask | LeaveWindowMask;
+  swa.background_pixel = 0;
+  unsigned long mask = CWEventMask | CWBackPixel;
+  Visual* visual = CopyFromParent;
+  int depth = CopyFromParent;
+  if (vi) {
+    swa.colormap = XCreateColormap(dpy, root, vi->visual, AllocNone);
+    swa.border_pixel = 0;
+    mask |= CWColormap | CWBorderPixel;
+    visual = vi->visual;
+    depth = vi->depth;
+  }
+  win_ = XCreateWindow(dpy, root, 0, 0, unsigned(width), unsigned(height), 0, depth, InputOutput, visual, mask, &swa);
+  if (vi) XFree(vi);
+
+  XStoreName(dpy, win_, title);
+  XClassHint hint{const_cast<char*>("framefx"), const_cast<char*>("FrameFX")};
+  XSetClassHint(dpy, win_, &hint);
+  Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+  XSetWMProtocols(dpy, win_, &wm_delete, 1);
+  wm_delete_ = wm_delete;
+  XMapWindow(dpy, win_);
+  w_ = width;
+  h_ = height;
+
+  // Text input method, so typed (and on-screen keyboard) text arrives as UTF-8.
+  XSetLocaleModifiers("");
+  XIM im = XOpenIM(dpy, nullptr, nullptr, nullptr);
+  if (!im) {
+    XSetLocaleModifiers("@im=none");
+    im = XOpenIM(dpy, nullptr, nullptr, nullptr);
+  }
+  if (im) {
+    im_ = im;
+    ic_ = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win_, XNFocusWindow, win_,
+                    nullptr);
+  }
+
+  egl_surf_ = eglCreateWindowSurface(egl_dpy_, cfg, static_cast<EGLNativeWindowType>(win_), nullptr);
+  const EGLint ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  egl_ctx_ = eglCreateContext(egl_dpy_, cfg, EGL_NO_CONTEXT, ctx_attr);
+  if (egl_surf_ == EGL_NO_SURFACE || egl_ctx_ == EGL_NO_CONTEXT ||
+      !eglMakeCurrent(egl_dpy_, egl_surf_, egl_surf_, egl_ctx_)) {
+    std::fprintf(stderr, "[framefx] EGL surface/context failed: 0x%x\n", eglGetError());
+    return false;
+  }
+  eglSwapInterval(egl_dpy_, 1);
+  return true;
+}
+
+bool X11Window::pump(ImGuiIO& io, bool* had_input) {
+  Display* dpy = static_cast<Display*>(dpy_);
+  bool alive = true;
+  while (XPending(dpy)) {
+    XEvent e;
+    XNextEvent(dpy, &e);
+    if (XFilterEvent(&e, None)) continue;
+    switch (e.type) {
+      case ClientMessage:
+        if (Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
+        break;
+      case ConfigureNotify:
+        if (e.xconfigure.width != w_ || e.xconfigure.height != h_) {
+          w_ = e.xconfigure.width;
+          h_ = e.xconfigure.height;
+          *had_input = true;
+        }
+        break;
+      case Expose:
+        *had_input = true;
+        break;
+      case MotionNotify:
+        io.AddMousePosEvent(float(e.xmotion.x), float(e.xmotion.y));
+        *had_input = true;
+        break;
+      case LeaveNotify:
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        *had_input = true;
+        break;
+      case ButtonPress:
+      case ButtonRelease: {
+        const bool down = e.type == ButtonPress;
+        const unsigned b = e.xbutton.button;
+        io.AddMousePosEvent(float(e.xbutton.x), float(e.xbutton.y));
+        if (b >= 1 && b <= 3) {
+          io.AddMouseButtonEvent(b == 1 ? 0 : b == 3 ? 1 : 2, down);
+        } else if (down) {
+          // Wheel / stick: a slightly larger step than a desktop wheel feels right in VR.
+          const float step = 1.5f;
+          if (b == 4) io.AddMouseWheelEvent(0, step);
+          if (b == 5) io.AddMouseWheelEvent(0, -step);
+          if (b == 6) io.AddMouseWheelEvent(step, 0);
+          if (b == 7) io.AddMouseWheelEvent(-step, 0);
+        }
+        *had_input = true;
+        break;
+      }
+      case KeyPress:
+      case KeyRelease: {
+        const bool down = e.type == KeyPress;
+        send_modifiers(io, e.xkey.state);
+        KeySym sym = 0;
+        char buf[64] = {};
+        if (down) {
+          Status status = 0;
+          int len = ic_ ? Xutf8LookupString(static_cast<XIC>(ic_), &e.xkey, buf, sizeof(buf) - 1, &sym, &status)
+                        : XLookupString(&e.xkey, buf, sizeof(buf) - 1, &sym, nullptr);
+          if (len > 0 && static_cast<unsigned char>(buf[0]) >= 0x20 && buf[0] != 0x7f &&
+              !(e.xkey.state & ControlMask)) {
+            buf[len] = 0;
+            io.AddInputCharactersUTF8(buf);
+          }
+        } else {
+          sym = XLookupKeysym(&e.xkey, 0);
+        }
+        const ImGuiKey key = to_imgui_key(sym);
+        if (key != ImGuiKey_None) io.AddKeyEvent(key, down);
+        *had_input = true;
+        break;
+      }
+      case FocusIn:
+      case FocusOut:
+        io.AddFocusEvent(e.type == FocusIn);
+        if (ic_) (e.type == FocusIn ? XSetICFocus : XUnsetICFocus)(static_cast<XIC>(ic_));
+        *had_input = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return alive;
+}
+
+void X11Window::wait(int timeout_ms) {
+  Display* dpy = static_cast<Display*>(dpy_);
+  if (XPending(dpy)) return;
+  const int fd = ConnectionNumber(dpy);
+  fd_set fds;
+  FD_ZERO(&fds);
+  FD_SET(fd, &fds);
+  timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+  select(fd + 1, &fds, nullptr, nullptr, &tv);
+}
+
+void X11Window::swap() { eglSwapBuffers(egl_dpy_, egl_surf_); }
+
+void X11Window::close() {
+  if (egl_dpy_ != EGL_NO_DISPLAY) {
+    eglMakeCurrent(egl_dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (egl_ctx_ != EGL_NO_CONTEXT) eglDestroyContext(egl_dpy_, egl_ctx_);
+    if (egl_surf_ != EGL_NO_SURFACE) eglDestroySurface(egl_dpy_, egl_surf_);
+    eglTerminate(egl_dpy_);
+  }
+  Display* dpy = static_cast<Display*>(dpy_);
+  if (dpy) {
+    if (ic_) XDestroyIC(static_cast<XIC>(ic_));
+    if (im_) XCloseIM(static_cast<XIM>(im_));
+    if (win_) XDestroyWindow(dpy, win_);
+    XCloseDisplay(dpy);
+  }
+  dpy_ = nullptr;
+  egl_dpy_ = EGL_NO_DISPLAY;
+  egl_ctx_ = EGL_NO_CONTEXT;
+  egl_surf_ = EGL_NO_SURFACE;
+}

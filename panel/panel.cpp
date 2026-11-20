@@ -14,13 +14,13 @@ namespace rng = framefx::ranges;
 namespace {
 
 // Steam Frame palette: near-black surfaces, Steam blue accent.
-const ImU32 kBg = IM_COL32(14, 16, 20, 252);
-const ImU32 kSide = IM_COL32(8, 9, 12, 255);
-const ImU32 kCard = IM_COL32(26, 29, 35, 255);
-const ImU32 kCardHover = IM_COL32(36, 40, 48, 255);
-const ImU32 kButton = IM_COL32(44, 48, 57, 255);
-const ImU32 kButtonHover = IM_COL32(58, 63, 74, 255);
-const ImU32 kTrack = IM_COL32(48, 52, 61, 255);
+const ImU32 kBg = IM_COL32(11, 12, 15, 255);
+const ImU32 kSide = IM_COL32(5, 6, 8, 255);
+const ImU32 kCard = IM_COL32(23, 25, 30, 255);
+const ImU32 kCardHover = IM_COL32(33, 36, 43, 255);
+const ImU32 kButton = IM_COL32(40, 44, 52, 255);
+const ImU32 kButtonHover = IM_COL32(54, 59, 70, 255);
+const ImU32 kTrack = IM_COL32(44, 48, 56, 255);
 const ImU32 kAccent = IM_COL32(26, 159, 255, 255);
 const ImU32 kAccentHover = IM_COL32(64, 176, 255, 255);
 const ImU32 kAccentSoft = IM_COL32(26, 159, 255, 45);
@@ -35,8 +35,8 @@ const ImU32 kGreenCh = IM_COL32(96, 200, 96, 255);
 const ImU32 kBlueCh = IM_COL32(80, 140, 255, 255);
 const ImU32 kMagenta = IM_COL32(200, 110, 220, 255);
 
-const float kControlW = 600.0f;  // width of the control column in a row
-const float kSidebarW = 380.0f;
+// Width of the slider column; shrinks with narrow windows.
+float control_width(float row_width) { return std::min(600.0f, row_width * 0.55f); }
 
 const char* const kPages[] = {"Home", "Sharpness and detail", "Colour", "Levels and tones"};
 
@@ -152,23 +152,63 @@ bool Panel::current_is_user() const {
 
 bool Panel::modified() const { return !state_.preset_file.empty() && !fxp::same_settings(state_.preset, loaded_); }
 
-void Panel::ask_name(Pending what, const std::string& initial) {
-  pending_ = what;
-  const char* prompt = what == Pending::Rename ? "New preset name" : "Preset name";
-  if (!text_request_ || !text_request_(prompt, initial)) {
-    pending_ = Pending::None;
-    if (what == Pending::SaveNew) save_new("");  // no keyboard: use a default name
-    else toast("No keyboard available for renaming");
-  }
+void Panel::ask_name(Naming what, const std::string& initial) {
+  naming_ = what;
+  naming_open_ = true;
+  std::snprintf(name_buf_, sizeof(name_buf_), "%s", initial.c_str());
 }
 
-void Panel::on_text_entered(const std::string& raw) {
-  const Pending what = pending_;
-  pending_ = Pending::None;
-  std::string name = trim(raw);
-  if (name.size() > 40) name.resize(40);
-  if (what == Pending::SaveNew) save_new(name);
-  else if (what == Pending::Rename && !name.empty()) rename_current(name);
+// Modal "name your preset" box with a text field. On the Steam Frame the
+// window bar's keyboard button types into it.
+void Panel::naming_dialog() {
+  if (naming_ == Naming::Idle) return;
+  if (naming_open_) {
+    ImGui::OpenPopup("##naming");
+    naming_open_ = false;
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(std::min(760.0f, io.DisplaySize.x - 80.0f), 0.0f));
+  ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(kCard));
+  ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0, 0, 0, 0.65f));
+  ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(kTrack));
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kText));
+  ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(kLine));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36, 32));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(18, 14));
+  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(16, 20));
+  if (ImGui::BeginPopupModal("##naming", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                 ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::PushFont(fonts_.bold);
+    ImGui::TextUnformatted(naming_ == Naming::Rename ? "Rename preset" : "Name your preset");
+    ImGui::PopFont();
+    ImGui::PushFont(fonts_.small);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "Use the keyboard button on the window bar to type.");
+    ImGui::PopFont();
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool enter = ImGui::InputText("##name", name_buf_, sizeof(name_buf_),
+                                        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    const bool ok = button("Save", true, 200) || enter;
+    ImGui::SameLine(0, 16);
+    const bool cancel = button("Cancel", false, 200) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (ok || cancel) {
+      const Naming what = naming_;
+      naming_ = Naming::Idle;
+      ImGui::CloseCurrentPopup();
+      const std::string name = trim(name_buf_);
+      if (ok && what == Naming::SaveNew) save_new(name);
+      if (ok && what == Naming::Rename && !name.empty()) rename_current(name);
+    }
+    ImGui::EndPopup();
+  } else {
+    naming_ = Naming::Idle;  // closed some other way
+  }
+  ImGui::PopStyleVar(5);
+  ImGui::PopStyleColor(5);
 }
 
 void Panel::save_new(const std::string& name) {
@@ -275,7 +315,8 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x;
   const float x1 = p.x + w;
-  const float label_w = w - kControlW - 32;
+  const float control_w = control_width(w);
+  const float label_w = w - control_w - 32;
   const float h = row_height(fonts_.regular, fonts_.small, desc, label_w);
 
   const float ly = p.y + (desc ? 16.0f : (h - fonts_.regular->FontSize) * 0.5f);
@@ -283,7 +324,7 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
   if (desc) draw_text(dl, fonts_.small, ImVec2(p.x, ly + fonts_.regular->FontSize + 6), kDim, desc, label_w);
 
   const float val_w = 120.0f;
-  const float tx0 = x1 - kControlW, tx1 = x1 - val_w - 20, ty = p.y + h * 0.5f, span = tx1 - tx0;
+  const float tx0 = x1 - control_w, tx1 = x1 - val_w - 20, ty = p.y + h * 0.5f, span = tx1 - tx0;
   ImGui::SetCursorScreenPos(ImVec2(tx0 - 20, p.y));
   ImGui::InvisibleButton("##slider", ImVec2(span + 40, h));
   bool changed = false;
@@ -481,14 +522,14 @@ void Panel::preset_grid(bool user) {
 
 void Panel::preset_actions() {
   ImGui::Dummy(ImVec2(1, 8));
-  if (button("Save as new", true)) ask_name(Pending::SaveNew, state_.preset.name);
+  if (button("Save as new", true)) ask_name(Naming::SaveNew, state_.preset.name);
   if (current_is_user()) {
     if (modified()) {
       ImGui::SameLine(0, 16);
       if (button("Save changes", false)) save_changes();
     }
     ImGui::SameLine(0, 16);
-    if (button("Rename", false)) ask_name(Pending::Rename, loaded_.name);
+    if (button("Rename", false)) ask_name(Naming::Rename, loaded_.name);
     ImGui::SameLine(0, 16);
     const bool confirming = now_s_ < confirm_delete_until_s_;
     if (confirming) {
@@ -601,12 +642,13 @@ void Panel::draw() {
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                    ImGuiWindowFlags_NoScrollWithMouse);
 
-  draw_sidebar(kSidebarW, io.DisplaySize.y);
+  const float sidebar_w = io.DisplaySize.x < 1100.0f ? 300.0f : 380.0f;
+  draw_sidebar(sidebar_w, io.DisplaySize.y);
 
-  ImGui::SetCursorScreenPos(ImVec2(kSidebarW, 0));
+  ImGui::SetCursorScreenPos(ImVec2(sidebar_w, 0));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(56, 44));
   ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-  ImGui::BeginChild("content", ImVec2(io.DisplaySize.x - kSidebarW, io.DisplaySize.y),
+  ImGui::BeginChild("content", ImVec2(io.DisplaySize.x - sidebar_w, io.DisplaySize.y),
                     ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_None);
   switch (page_) {
     case 0: page_home(); break;
@@ -618,6 +660,8 @@ void Panel::draw() {
   ImGui::EndChild();
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();
+
+  naming_dialog();
 
   if (!toast_.empty() && now_s_ < toast_until_s_) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
