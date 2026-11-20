@@ -13,9 +13,10 @@ struct Feel {
 
 Feel feel(Haptics::Kind k) {
   switch (k) {
-    case Haptics::Kind::Hover: return {0.012f, 160.0f, 0.18f, 800};
-    case Haptics::Kind::Click: return {0.025f, 200.0f, 0.45f, 2000};
-    default: return {0.006f, 230.0f, 0.12f, 400};
+    // Close to the SteamOS VR dashboard: a firm hover tick, a strong click.
+    case Haptics::Kind::Hover: return {0.020f, 160.0f, 0.70f, 1800};
+    case Haptics::Kind::Click: return {0.040f, 180.0f, 1.00f, 3500};
+    default: return {0.012f, 200.0f, 0.50f, 1000};
   }
 }
 

@@ -6,9 +6,12 @@
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
+#include <dlfcn.h>
 #include <sys/select.h>
 
+#include <algorithm>
 #include <cfloat>
+#include <cstdint>
 #include <clocale>
 #include <cstdio>
 #include <vector>
@@ -72,17 +75,83 @@ void set_icon(Display* dpy, Window win) {
                   int(data.size()));
 }
 
-// Under gamescope (the Steam Frame panels) SteamVR draws its own pointer dot,
-// so the X cursor is hidden; on a normal desktop the standard arrow is used.
+// Minimal runtime bindings (dlopen) for libpng's simplified API and Xcursor,
+// so the build needs neither library.
+struct PngImage {  // png_image
+  void* opaque;
+  uint32_t version, width, height, format, flags, colormap_entries, warning_or_error;
+  char message[64];
+};
+struct XcursorImg {  // XcursorImage
+  unsigned version, size, width, height, xhot, yhot, delay;
+  unsigned* pixels;
+};
+
+// SteamVR's own laser pointer image, premultiplied ARGB for Xcursor.
+bool load_steamvr_pointer(std::vector<unsigned>& argb, unsigned* w, unsigned* h) {
+  void* png = dlopen("libpng16.so.16", RTLD_NOW | RTLD_LOCAL);
+  if (!png) return false;
+  auto begin = reinterpret_cast<int (*)(PngImage*, const char*)>(dlsym(png, "png_image_begin_read_from_file"));
+  auto finish = reinterpret_cast<int (*)(PngImage*, const void*, void*, int32_t, void*)>(
+      dlsym(png, "png_image_finish_read"));
+  auto release = reinterpret_cast<void (*)(PngImage*)>(dlsym(png, "png_image_free"));
+  bool ok = false;
+  PngImage img{};
+  img.version = 1;  // PNG_IMAGE_VERSION
+  if (begin && finish && release && begin(&img, "/opt/steamvr/resources/overlay_pointer.png") && img.width <= 256 &&
+      img.height <= 256) {
+    img.format = 0x13;  // PNG_FORMAT_BGRA: bytes B,G,R,A = little-endian ARGB
+    argb.assign(size_t(img.width) * img.height, 0);
+    if (finish(&img, nullptr, argb.data(), 0, nullptr)) {
+      for (unsigned& p : argb) {  // Xcursor wants premultiplied alpha
+        const unsigned a = p >> 24;
+        const unsigned r = ((p >> 16 & 255) * a + 127) / 255, g = ((p >> 8 & 255) * a + 127) / 255,
+                       b = ((p & 255) * a + 127) / 255;
+        p = a << 24 | r << 16 | g << 8 | b;
+      }
+      *w = img.width;
+      *h = img.height;
+      ok = true;
+    }
+  }
+  if (img.opaque && release) release(&img);
+  dlclose(png);
+  return ok;
+}
+
+// Under gamescope (the Steam Frame panels) the window's X cursor becomes the
+// SteamVR overlay cursor, and an empty cursor hides the laser dot entirely, so
+// the window uses SteamVR's own pointer image. On a desktop: the standard arrow.
+bool set_steamvr_cursor(Display* dpy, Window win) {
+  std::vector<unsigned> argb;
+  unsigned w = 0, h = 0;
+  if (!load_steamvr_pointer(argb, &w, &h)) return false;
+  void* xc = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!xc) return false;
+  auto create = reinterpret_cast<XcursorImg* (*)(int, int)>(dlsym(xc, "XcursorImageCreate"));
+  auto load = reinterpret_cast<Cursor (*)(Display*, const XcursorImg*)>(dlsym(xc, "XcursorImageLoadCursor"));
+  auto destroy = reinterpret_cast<void (*)(XcursorImg*)>(dlsym(xc, "XcursorImageDestroy"));
+  bool ok = false;
+  if (create && load && destroy) {
+    if (XcursorImg* img = create(int(w), int(h))) {
+      img->xhot = w / 2;
+      img->yhot = h / 2;
+      std::copy(argb.begin(), argb.end(), img->pixels);
+      if (Cursor c = load(dpy, img)) {
+        XDefineCursor(dpy, win, c);
+        XFreeCursor(dpy, c);
+        ok = true;
+      }
+      destroy(img);
+    }
+  }
+  // libXcursor stays loaded: Xlib may keep references into it for the display.
+  return ok;
+}
+
 void set_cursor(Display* dpy, Window win) {
-  if (XInternAtom(dpy, "GAMESCOPE_FOCUSED_APP", True) != None) {
-    char empty[1] = {0};
-    Pixmap blank = XCreateBitmapFromData(dpy, win, empty, 1, 1);
-    XColor black{};
-    Cursor c = XCreatePixmapCursor(dpy, blank, blank, &black, &black, 0, 0);
-    XDefineCursor(dpy, win, c);
-    XFreeCursor(dpy, c);
-    XFreePixmap(dpy, blank);
+  if (XInternAtom(dpy, "GAMESCOPE_FOCUSED_APP", True) != None && set_steamvr_cursor(dpy, win)) {
+    return;
   } else {
     Cursor c = XCreateFontCursor(dpy, XC_left_ptr);
     XDefineCursor(dpy, win, c);
