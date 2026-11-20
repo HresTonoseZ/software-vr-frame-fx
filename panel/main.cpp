@@ -50,11 +50,11 @@ std::string runtime_dir() {
 
 // One running panel per user.
 bool take_instance_lock() {
-  const int fd = open((runtime_dir() + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  static const int fd = open((runtime_dir() + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;  // fd stays open for the process lifetime
 }
 
-// The open window's X id, so a second launch brings it to the front.
+// The open window's X id, so a second launch can replace it.
 std::string window_file() { return runtime_dir() + "/panel.window"; }
 
 void remember_window(unsigned long id) {
@@ -64,13 +64,21 @@ void remember_window(unsigned long id) {
   }
 }
 
-void raise_running_window() {
+// The window bar's close button only hides the panel, so a panel may still be
+// running unseen. Launching again closes it and opens a fresh, visible one.
+bool replace_running_panel() {
   unsigned long id = 0;
   if (FILE* f = std::fopen(window_file().c_str(), "r")) {
     if (std::fscanf(f, "%lu", &id) != 1) id = 0;
     std::fclose(f);
   }
-  if (!id || !X11Window::raise(id)) std::fprintf(stderr, "[framefx] the panel is already open\n");
+  if (id) X11Window::request_close(id);
+  for (int i = 0; i < 40; ++i) {  // up to 4 s for it to exit
+    if (take_instance_lock()) return true;
+    usleep(100 * 1000);
+  }
+  std::fprintf(stderr, "[framefx] the panel is already open\n");
+  return false;
 }
 
 std::string first_readable(const std::vector<std::string>& paths) {
@@ -169,10 +177,7 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
 }
 
 int run_window(framefx::Shm* shm) {
-  if (!take_instance_lock()) {
-    raise_running_window();
-    return 0;
-  }
+  if (!take_instance_lock() && !replace_running_panel()) return 0;
   X11Window win;
   if (!win.open(kWidth, kHeight, kTitle)) return 1;
   remember_window(win.id());
@@ -198,7 +203,6 @@ int run_window(framefx::Shm* shm) {
     if (input) redraw_frames = 3;  // ImGui needs a few frames to settle after input
     const double t = now_s();
     haptics.pump(t);
-    if (haptics.panel_closed()) break;  // closed from the window bar or the + menu
     if (panel.tick(t)) redraw_frames = std::max(redraw_frames, 1);
     if (redraw_frames > 0) {
       render(panel, win.width(), win.height(), float(std::max(1e-3, t - last)));

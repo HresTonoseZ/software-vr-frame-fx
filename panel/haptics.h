@@ -24,8 +24,6 @@ class Haptics {
 
   void pump(double now_s);  // call every loop iteration: (re)connects, drains events
   void play(Kind kind);
-  // True once the window's overlay was closed (window bar or + menu close button).
-  bool panel_closed() const { return closed_; }
 
  private:
   bool connect();
@@ -39,7 +37,4 @@ class Haptics {
   double next_find_s_ = 0;
   uint64_t overlay_ = 0;  // vr::VROverlayHandle_t of our panel, 0 if not found yet
   bool by_name_ = false;  // overlay_ was matched by its name, so it really is ours
-  bool closed_ = false;
-  double next_check_s_ = 0;
-  bool last_visible_ = false;
 };

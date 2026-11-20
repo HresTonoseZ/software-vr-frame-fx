@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
-#include <cstring>
 #include <clocale>
 #include <cstdio>
 #include <vector>
@@ -212,7 +211,7 @@ bool X11Window::open(int width, int height, const char* title) {
   const Window root = DefaultRootWindow(dpy);
   XSetWindowAttributes swa{};
   swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-                   PointerMotionMask | StructureNotifyMask | FocusChangeMask | LeaveWindowMask | PropertyChangeMask;
+                   PointerMotionMask | StructureNotifyMask | FocusChangeMask | LeaveWindowMask;
   swa.background_pixel = 0;
   unsigned long mask = CWEventMask | CWBackPixel;
   Visual* visual = CopyFromParent;
@@ -242,9 +241,6 @@ bool X11Window::open(int width, int height, const char* title) {
   set_icon(dpy, win_);
   set_cursor(dpy, win_);
   XMapWindow(dpy, win_);
-  // Close requests addressed to a window manager (_NET_CLOSE_WINDOW) go to the root window.
-  XSelectInput(dpy, root, SubstructureNotifyMask);
-  root_ = root;
   w_ = width;
   h_ = height;
 
@@ -280,42 +276,12 @@ bool X11Window::pump(ImGuiIO& io, bool* had_input) {
     XEvent e;
     XNextEvent(dpy, &e);
     if (XFilterEvent(&e, None)) continue;
-    if (e.type == ClientMessage) {
-      char* type = XGetAtomName(dpy, e.xclient.message_type);
-      const bool ours = e.xclient.window == Window(win_);
-      std::fprintf(stderr, "[framefx] x11: client message %s for window 0x%lx%s\n", type ? type : "?",
-                   e.xclient.window, ours ? " (ours)" : "");
-      if (ours && type && std::strcmp(type, "_NET_CLOSE_WINDOW") == 0) alive = false;
-      if (ours && Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
-      if (type) XFree(type);
-      continue;
-    }
-    if (e.xany.window != Window(win_)) continue;  // other windows' structure events from the root
     switch (e.type) {
-      case UnmapNotify:
-        std::fprintf(stderr, "[framefx] x11: window unmapped\n");
+      // The dock's Close button (Steam) asks politely with WM_DELETE_WINDOW: quit.
+      // The window bar's close button only hides the panel; FrameFX keeps running.
+      case ClientMessage:
+        if (Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
         break;
-      case DestroyNotify:
-        std::fprintf(stderr, "[framefx] x11: window destroyed\n");
-        alive = false;
-        break;
-      case PropertyNotify: {
-        char* name = XGetAtomName(dpy, e.xproperty.atom);
-        long value = -1;  // first 32-bit item, e.g. the WM_STATE state (1 normal, 3 iconic, 0 withdrawn)
-        Atom type = 0;
-        int format = 0;
-        unsigned long count = 0, after = 0;
-        unsigned char* data = nullptr;
-        if (e.xproperty.state != PropertyDelete &&
-            XGetWindowProperty(dpy, win_, e.xproperty.atom, 0, 1, False, AnyPropertyType, &type, &format, &count,
-                               &after, &data) == Success && data && format == 32 && count)
-          value = *reinterpret_cast<long*>(data);
-        if (data) XFree(data);
-        std::fprintf(stderr, "[framefx] x11: property %s %s = %ld\n", name ? name : "?",
-                     e.xproperty.state == PropertyDelete ? "deleted" : "changed", value);
-        if (name) XFree(name);
-        break;
-      }
       case ConfigureNotify:
         if (e.xconfigure.width != w_ || e.xconfigure.height != h_) {
           w_ = e.xconfigure.width;
@@ -418,27 +384,22 @@ unsigned long X11Window::steam_app_id() const {
   return id;
 }
 
-bool X11Window::raise(unsigned long window_id) {
+void X11Window::request_close(unsigned long window_id) {
   Display* dpy = XOpenDisplay(nullptr);
-  if (!dpy) return false;
-  XWindowAttributes attr{};
-  // A stale id makes XGetWindowAttributes fail; ignore the X error it reports.
+  if (!dpy) return;
+  // A stale id makes X report BadWindow; ignore it.
   XErrorHandler old = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
-  const bool alive = XGetWindowAttributes(dpy, Window(window_id), &attr) != 0;
-  if (alive) {
-    XEvent e{};
-    e.xclient.type = ClientMessage;
-    e.xclient.window = Window(window_id);
-    e.xclient.message_type = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
-    e.xclient.format = 32;
-    e.xclient.data.l[0] = 1;  // request from a normal application
-    XSendEvent(dpy, DefaultRootWindow(dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
-    XMapRaised(dpy, Window(window_id));
-    XSync(dpy, False);
-  }
+  XEvent e{};
+  e.xclient.type = ClientMessage;
+  e.xclient.window = Window(window_id);
+  e.xclient.message_type = XInternAtom(dpy, "WM_PROTOCOLS", False);
+  e.xclient.format = 32;
+  e.xclient.data.l[0] = long(XInternAtom(dpy, "WM_DELETE_WINDOW", False));
+  e.xclient.data.l[1] = CurrentTime;
+  XSendEvent(dpy, Window(window_id), False, NoEventMask, &e);
+  XSync(dpy, False);
   XSetErrorHandler(old);
   XCloseDisplay(dpy);
-  return alive;
 }
 
 void X11Window::close() {

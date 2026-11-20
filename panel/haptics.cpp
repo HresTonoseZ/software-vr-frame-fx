@@ -101,32 +101,11 @@ void Haptics::pump(double now_s) {
       return;
     }
   find_overlay(now_s);
-  // The close buttons (window bar, + menu) only make gamescope drop the window's
-  // overlay; the window itself stays. When our overlay is gone, the panel was closed.
-  if (overlay_ && by_name_ && now_s >= next_check_s_) {
-    next_check_s_ = now_s + 0.5;
-    char name[256] = {};
-    vr::EVROverlayError err = vr::VROverlayError_None;
-    vr::VROverlay()->GetOverlayName(overlay_, name, sizeof(name), &err);
-    const bool visible = vr::VROverlay()->IsOverlayVisible(overlay_);
-    if (visible != last_visible_) {
-      std::fprintf(stderr, "[framefx] vr: panel overlay %s\n", visible ? "visible" : "hidden");
-      last_visible_ = visible;
-    }
-    if (err == vr::VROverlayError_UnknownOverlay || err == vr::VROverlayError_InvalidHandle) {
-      std::fprintf(stderr, "[framefx] haptics: panel overlay closed\n");
-      overlay_ = 0;
-      closed_ = true;
-    }
-  }
 }
 
 void Haptics::play(Kind kind) {
   if (!connected_ || !overlay_) return;
   const vr::EVROverlayError e =
       vr::VROverlay()->TriggerLaserMouseHapticVibration(overlay_, 0.0f, 1.0f, amplitude(kind));
-  if (e == vr::VROverlayError_InvalidHandle || e == vr::VROverlayError_UnknownOverlay) {
-    if (by_name_) closed_ = true;  // our overlay is gone: the panel was closed
-    overlay_ = 0;
-  }
+  if (e == vr::VROverlayError_InvalidHandle || e == vr::VROverlayError_UnknownOverlay) overlay_ = 0;  // look again
 }

@@ -28,14 +28,13 @@ class X11Window {
   // Steam app id that gamescope assigned to this window (STEAM_GAME), 0 if none.
   unsigned long steam_app_id() const;
 
-  // Brings an already open FrameFX window to the front. Returns false if it is gone.
-  static bool raise(unsigned long window_id);
+  // Asks another FrameFX window to quit (WM_DELETE_WINDOW).
+  static void request_close(unsigned long window_id);
 
  private:
   void* dpy_ = nullptr;  // Display*
   unsigned long win_ = 0;
   unsigned long wm_delete_ = 0;
-  unsigned long root_ = 0;
   void* im_ = nullptr;   // XIM
   void* ic_ = nullptr;   // XIC
   EGLDisplay egl_dpy_ = EGL_NO_DISPLAY;
