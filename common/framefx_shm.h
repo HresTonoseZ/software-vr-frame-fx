@@ -36,6 +36,7 @@ enum LayerStatus : uint32_t {
   kLayerActive = 1,
   kLayerPassthrough = 2,  // kill switch or crash guard: no processing
   kLayerError = 3,        // setup failed for the current swapchain
+  kLayerSleeping = 4,     // FrameFX closed or Processing off: no work at all
 };
 
 // How the last frame was processed (see layer.cpp).
@@ -78,13 +79,12 @@ struct Shm {
 
   SeqBlock<Stats> stats;
 
-  // CLOCK_MONOTONIC heartbeat of the running settings panel; 0 when it quit.
-  // Processing runs only while FrameFX is running (open or hidden).
-  std::atomic<uint64_t> panel_alive_ns;
+  // 1 while FrameFX runs with Processing on; 0 otherwise (also after a reboot).
+  // At 0 the layer sleeps: the compositor's swapchain is left untouched.
+  std::atomic<uint32_t> processing_wanted;
 };
 
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "shared-memory atomics must be lock free");
-static_assert(std::atomic<uint64_t>::is_always_lock_free, "shared-memory atomics must be lock free");
 
 // Maps the shared state, creating and initializing it if needed.
 // `init` is called exactly once across processes for a fresh mapping.
@@ -122,11 +122,6 @@ bool lut_read_if_new(const Shm* shm, uint32_t& known_gen, uint16_t* dst);
 
 uint64_t monotonic_ns();
 
-// The panel beats every ~100 ms; after this long without a beat it is gone.
-constexpr uint64_t kPanelTimeoutNs = 3000000000ull;
-inline bool panel_alive(const Shm* shm) {
-  const uint64_t t = shm->panel_alive_ns.load(std::memory_order_acquire);
-  return t != 0 && monotonic_ns() - t < kPanelTimeoutNs;
-}
+inline bool processing_wanted(const Shm* shm) { return shm->processing_wanted.load(std::memory_order_acquire) != 0; }
 
 }  // namespace framefx

@@ -20,8 +20,10 @@ and a Steam-style settings window.
 2. PC: double-click **`Install.bat`** and enter the headset address (Enter = `frame.local`).
 3. Restart SteamVR and open **FrameFX** from the **+** menu: it opens as a normal window (close and keyboard buttons on its bar).
 
-Processing runs while FrameFX runs. The close button on the window bar only hides
-the window; **Close** on its dock icon quits FrameFX and stops processing.
+Processing runs only while FrameFX runs. The close button on the window bar only
+hides the window; **Close** on its dock icon quits FrameFX. When FrameFX is closed
+or Processing is off, the layer sleeps: it leaves the compositor's images alone and
+does no work at all.
 
 To remove it, run **`Uninstall.bat`**: it deletes every file FrameFX created.
 

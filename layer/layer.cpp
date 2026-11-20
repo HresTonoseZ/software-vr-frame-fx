@@ -35,6 +35,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <unistd.h>
@@ -137,6 +138,10 @@ struct DeviceData {
   VkPhysicalDeviceMemoryProperties mem{};
   VkPhysicalDeviceProperties props{};
   std::unordered_map<VkSwapchainKHR, std::unique_ptr<Swapchain>> swapchains;
+  // Swapchains created while asleep: left to the compositor untouched.
+  std::unordered_set<VkSwapchainKHR> sleeping;
+  uint64_t nudge_since_ns = 0;   // when we started asking for a swapchain rebuild
+  uint64_t sleep_status_ns = 0;  // last kLayerSleeping status write
 
   // Tracking of the compositor's use of shadow images. Lock order: mtx, then track_mtx.
   std::mutex track_mtx;
@@ -1310,7 +1315,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
 
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
+  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1373,7 +1378,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
 
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
+  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1416,6 +1421,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const 
       access(framefx::kill_switch_file().c_str(), F_OK) == 0)
     return dv->d.CreateSwapchainKHR(device, ci, alloc, out);
 
+  // Asleep (FrameFX closed or Processing off): hand the compositor its real images.
+  if (!framefx::processing_wanted(g_shm)) {
+    VkResult r = dv->d.CreateSwapchainKHR(device, ci, alloc, out);
+    if (r == VK_SUCCESS) {
+      std::lock_guard<std::mutex> l(dv->mtx);
+      dv->sleeping.insert(*out);
+      log_msg("sleeping: swapchain %ux%u left untouched", ci->imageExtent.width, ci->imageExtent.height);
+    }
+    return r;
+  }
+
   VkSwapchainCreateInfoKHR mod = *ci;
   mod.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   VkResult r = dv->d.CreateSwapchainKHR(device, &mod, alloc, out);
@@ -1447,6 +1463,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapcha
   DeviceData* dv = get_device(key(device));
   {
     std::lock_guard<std::mutex> l(dv->mtx);
+    dv->sleeping.erase(swapchain);
     auto it = dv->swapchains.find(swapchain);
     if (it != dv->swapchains.end()) {
       wait_our_work(dv);
@@ -1474,10 +1491,44 @@ static VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice device, VkS
   return n < slots.size() ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
-  DeviceData* dv = get_device(key(queue));
-  if (!dv->active) return dv->d.QueuePresentKHR(queue, pi);
+// Sleep/wake bookkeeping for one present. Returns VK_SUCCESS, or the result that
+// asks the compositor to rebuild its swapchain because the wanted state changed:
+// VK_SUBOPTIMAL_KHR first, VK_ERROR_OUT_OF_DATE_KHR if that is ignored for 2 s.
+static VkResult sleep_check(DeviceData* dv, const VkPresentInfoKHR* pi) {
+  std::lock_guard<std::mutex> l(dv->mtx);
+  const bool wanted = framefx::processing_wanted(g_shm);
+  bool asleep = false, mismatch = false;
+  for (uint32_t i = 0; i < pi->swapchainCount; ++i) {
+    if (dv->swapchains.count(pi->pSwapchains[i])) {
+      mismatch |= !wanted;
+    } else if (dv->sleeping.count(pi->pSwapchains[i])) {
+      asleep = true;
+      mismatch |= wanted;
+    }
+  }
+  const uint64_t now = framefx::monotonic_ns();
+  if (asleep) {
+    dv->frames += 1;  // the crash guard counts healthy frames while asleep too
+    if (dv->frames == kGuardResetFrames) write_guard(0);
+    if (now - dv->sleep_status_ns >= 250000000ull) {
+      dv->sleep_status_ns = now;
+      write_status(framefx::kLayerSleeping);
+    }
+  }
+  if (!mismatch) {
+    dv->nudge_since_ns = 0;
+    return VK_SUCCESS;
+  }
+  if (!dv->nudge_since_ns) {
+    dv->nudge_since_ns = now;
+    log_msg("%s: asking the compositor to rebuild its swapchain", wanted ? "waking up" : "going to sleep");
+  }
+  if (now - dv->nudge_since_ns < 2000000000ull) return VK_SUBOPTIMAL_KHR;
+  if (now - dv->nudge_since_ns < 2020000000ull) log_msg("VK_SUBOPTIMAL_KHR ignored; using VK_ERROR_OUT_OF_DATE_KHR");
+  return VK_ERROR_OUT_OF_DATE_KHR;
+}
 
+static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresentInfoKHR* pi) {
   std::unique_lock<std::mutex> l(dv->mtx);
   std::vector<std::pair<Swapchain*, Slot*>> work;
   for (uint32_t i = 0; i < pi->swapchainCount; ++i) {
@@ -1513,7 +1564,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   }
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::panel_alive(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // FrameFX not running
+  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1563,6 +1614,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPre
   publish_stats(dv, *work[0].first, framefx::kPassSeparate);
   l.unlock();
   return dv->d.QueuePresentKHR(queue, &out);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
+  DeviceData* dv = get_device(key(queue));
+  if (!dv->active) return dv->d.QueuePresentKHR(queue, pi);
+  const VkResult nudge = sleep_check(dv, pi);
+  const VkResult r = present_processed(dv, queue, pi);
+  return (r == VK_SUCCESS && nudge != VK_SUCCESS) ? nudge : r;
 }
 
 // -------------------------------------------------------------- lookup --

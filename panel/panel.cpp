@@ -289,6 +289,10 @@ std::string Panel::status_line(bool* ok) const {
     return "Layer not started yet. Restart SteamVR.";
   if (st.status == fxp::kLayerPassthrough) return "Layer off (kill switch or crash guard)";
   if (st.status == fxp::kLayerError) return "Layer error, see logs/layer.log";
+  if (st.status == fxp::kLayerSleeping && double(fxp::monotonic_ns() - st.update_ns) / 1e9 <= 1.5) {
+    *ok = !state_.enabled;
+    return state_.enabled ? "Starting..." : "Off · no GPU load";
+  }
   if (double(fxp::monotonic_ns() - st.update_ns) / 1e9 > 1.5) return "The compositor is not presenting frames";
   *ok = true;
   char buf[160];
@@ -679,6 +683,8 @@ bool Panel::tick(double now_s) {
     applier_.apply(shm_, state_, false);
     params_dirty_ = false;
   }
+  // Wakes the layer (after the settings above are in place) or lets it sleep.
+  if (shm_) shm_->processing_wanted.store(state_.enabled ? 1u : 0u, std::memory_order_release);
 
   if (save_pending_ && now_s - last_change_s_ > 1.0) {
     fxp::make_dirs(fxp::config_dir());

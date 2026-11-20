@@ -8,13 +8,11 @@
 // becomes a panel with the system close and keyboard buttons.
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -183,16 +181,6 @@ int run_window(framefx::Shm* shm) {
   X11Window win;
   if (!win.open(kWidth, kHeight, kTitle)) return 1;
   remember_window(win.id());
-
-  // Processing runs only while FrameFX runs, open or hidden. A thread of its own,
-  // so a hidden window that never presents cannot stall it.
-  std::atomic<bool> heartbeat_stop{false};
-  std::thread heartbeat([shm, &heartbeat_stop] {
-    while (!heartbeat_stop) {
-      shm->panel_alive_ns.store(framefx::monotonic_ns(), std::memory_order_release);
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-  });
   UiFonts fonts = setup_imgui(win.width(), win.height());
   Panel panel(shm, fonts);
 
@@ -226,9 +214,7 @@ int run_window(framefx::Shm* shm) {
     }
   }
 
-  heartbeat_stop = true;
-  heartbeat.join();
-  shm->panel_alive_ns.store(0, std::memory_order_release);  // FrameFX quit: processing stops
+  shm->processing_wanted.store(0, std::memory_order_release);  // FrameFX quit: the layer goes to sleep
   unlink(window_file().c_str());
   ImGui_ImplOpenGL3_Shutdown();
   ImGui::DestroyContext();
