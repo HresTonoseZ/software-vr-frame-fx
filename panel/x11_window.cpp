@@ -98,7 +98,7 @@ bool load_steamvr_pointer(std::vector<unsigned>& argb, unsigned* w, unsigned* h)
   bool ok = false;
   PngImage img{};
   img.version = 1;  // PNG_IMAGE_VERSION
-  if (begin && finish && release && begin(&img, "/opt/steamvr/resources/overlay_pointer.png") && img.width <= 256 &&
+  if (begin && finish && release && begin(&img, "/opt/steamvr/resources/overlay_pointer_circle.png") && img.width <= 256 &&
       img.height <= 256) {
     img.format = 0x13;  // PNG_FORMAT_BGRA: bytes B,G,R,A = little-endian ARGB
     argb.assign(size_t(img.width) * img.height, 0);

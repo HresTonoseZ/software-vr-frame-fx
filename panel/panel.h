@@ -19,11 +19,11 @@ struct UiFonts {
 
 class Panel {
  public:
-  enum class Feedback { Hover, Click, Step };
+  enum class Feedback { Hover, Step, Edge };
 
   Panel(framefx::Shm* shm, const UiFonts& fonts);
 
-  // Called for controller haptics: hovering a control, clicking, slider steps.
+  // Called for controller haptics: entering a control, slider steps, slider ends.
   void set_feedback(std::function<void(Feedback)> f) { feedback_ = std::move(f); }
 
   // Builds the ImGui frame. Call between ImGui::NewFrame() and ImGui::Render().
@@ -66,7 +66,7 @@ class Panel {
   void section(const char* title);
   void note(const char* text);
   void toggle_switch(ImVec2 right_centre, bool on);
-  // Bookkeeping after each interactive item: hover changes and clicks feed haptics.
+  // Bookkeeping after each interactive item: tracks the hovered control for haptics.
   bool interact(bool pressed);
   void feedback(Feedback f) {
     if (feedback_) feedback_(f);
@@ -102,7 +102,7 @@ class Panel {
   std::function<void(Feedback)> feedback_;
   unsigned hovered_now_ = 0, hovered_last_ = 0;  // ImGuiID of the hovered control
   unsigned step_slider_ = 0;                     // slider being dragged
-  int step_bucket_ = -1;                         // its last 1/20 step
+  int step_bucket_ = -1;                         // its last 1/40 step
 
   bool colour_dirty_ = true;
   bool params_dirty_ = true;

@@ -335,14 +335,15 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, const fxp:
       *v = nv;
       changed = true;
     }
-    // A light tick every 1/20 of the range while dragging.
-    const int bucket = int(t * 20.0f + 0.5f);
+    // Like Steam's sliders: a tick every 1/40 of the range, a bump at either end.
+    const int bucket = int(t * 40.0f);
     if (step_slider_ != ImGui::GetItemID()) {
       step_slider_ = ImGui::GetItemID();
       step_bucket_ = bucket;
     } else if (bucket != step_bucket_) {
+      const bool edge = (t <= 0.0f || t >= 1.0f);
       step_bucket_ = bucket;
-      feedback(Feedback::Step);
+      feedback(edge ? Feedback::Edge : Feedback::Step);
     }
   }
   const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
@@ -688,7 +689,6 @@ void Panel::draw() {
 
 bool Panel::interact(bool pressed) {
   if (ImGui::IsItemHovered()) hovered_now_ = ImGui::GetItemID();
-  if (pressed) feedback(Feedback::Click);
   return pressed;
 }
 

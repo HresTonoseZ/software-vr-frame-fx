@@ -34,6 +34,7 @@ namespace {
 
 constexpr int kWidth = 1600;
 constexpr int kHeight = 1000;
+constexpr const char* kTitle = "FrameFX";
 
 double now_s() {
   using namespace std::chrono;
@@ -173,7 +174,7 @@ int run_window(framefx::Shm* shm) {
     return 0;
   }
   X11Window win;
-  if (!win.open(kWidth, kHeight, "FrameFX")) return 1;
+  if (!win.open(kWidth, kHeight, kTitle)) return 1;
   remember_window(win.id());
   UiFonts fonts = setup_imgui(win.width(), win.height());
   Panel panel(shm, fonts);
@@ -182,12 +183,11 @@ int run_window(framefx::Shm* shm) {
     if (const unsigned long id = win.steam_app_id()) return id;
     const char* env = std::getenv("SteamGameId");  // set by Steam for shortcuts it launches
     return env ? std::strtoul(env, nullptr, 10) : 0;
-  });
+  }, kTitle);
   panel.set_feedback([&haptics](Panel::Feedback f) {
-    const Haptics::Kind k = f == Panel::Feedback::Click  ? Haptics::Kind::Click
-                            : f == Panel::Feedback::Step ? Haptics::Kind::Step
-                                                         : Haptics::Kind::Hover;
-    haptics.play(k, now_s());
+    haptics.play(f == Panel::Feedback::Step   ? Haptics::Kind::Sliding
+                 : f == Panel::Feedback::Edge ? Haptics::Kind::SlidingEdge
+                                              : Haptics::Kind::ButtonEnter);
   });
 
   int redraw_frames = 3;
