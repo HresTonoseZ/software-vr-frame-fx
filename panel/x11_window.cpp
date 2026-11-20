@@ -211,7 +211,7 @@ bool X11Window::open(int width, int height, const char* title) {
   const Window root = DefaultRootWindow(dpy);
   XSetWindowAttributes swa{};
   swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-                   PointerMotionMask | StructureNotifyMask | FocusChangeMask | LeaveWindowMask;
+                   PointerMotionMask | StructureNotifyMask | FocusChangeMask | LeaveWindowMask | PropertyChangeMask;
   swa.background_pixel = 0;
   unsigned long mask = CWEventMask | CWBackPixel;
   Visual* visual = CopyFromParent;
@@ -277,9 +277,27 @@ bool X11Window::pump(ImGuiIO& io, bool* had_input) {
     XNextEvent(dpy, &e);
     if (XFilterEvent(&e, None)) continue;
     switch (e.type) {
-      case ClientMessage:
+      case ClientMessage: {
         if (Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
+        char* type = XGetAtomName(dpy, e.xclient.message_type);
+        std::fprintf(stderr, "[framefx] x11: client message %s\n", type ? type : "?");
+        if (type) XFree(type);
         break;
+      }
+      case UnmapNotify:
+        std::fprintf(stderr, "[framefx] x11: window unmapped\n");
+        break;
+      case DestroyNotify:
+        std::fprintf(stderr, "[framefx] x11: window destroyed\n");
+        alive = false;
+        break;
+      case PropertyNotify: {
+        char* name = XGetAtomName(dpy, e.xproperty.atom);
+        std::fprintf(stderr, "[framefx] x11: property %s %s\n", name ? name : "?",
+                     e.xproperty.state == PropertyDelete ? "deleted" : "changed");
+        if (name) XFree(name);
+        break;
+      }
       case ConfigureNotify:
         if (e.xconfigure.width != w_ || e.xconfigure.height != h_) {
           w_ = e.xconfigure.width;

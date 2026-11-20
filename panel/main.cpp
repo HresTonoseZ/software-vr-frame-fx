@@ -198,6 +198,7 @@ int run_window(framefx::Shm* shm) {
     if (input) redraw_frames = 3;  // ImGui needs a few frames to settle after input
     const double t = now_s();
     haptics.pump(t);
+    if (haptics.panel_closed()) break;  // closed from the window bar or the + menu
     if (panel.tick(t)) redraw_frames = std::max(redraw_frames, 1);
     if (redraw_frames > 0) {
       render(panel, win.width(), win.height(), float(std::max(1e-3, t - last)));
