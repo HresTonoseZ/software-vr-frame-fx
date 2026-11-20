@@ -28,8 +28,8 @@ To remove it, run **`Uninstall.bat`**: it deletes every file FrameFX created.
 
 ## How it works
 
-An implicit Vulkan layer in `vrcompositor` hands the compositor shadow images and
-appends one full-screen pass (debanding → CAS → 3D LUT → dithering) to the
+An implicit Vulkan layer in `vrcompositor` appends one in-place pass (copy, then
+debanding → CAS → 3D LUT → dithering back into the swapchain image) to the
 compositor's own GPU submit. Colour controls are baked into the LUT on the CPU,
 so they cost nothing on the GPU. The settings window (`framefx-panel`) talks to the layer
 through shared memory.

@@ -277,8 +277,7 @@ bool X11Window::pump(ImGuiIO& io, bool* had_input) {
     XNextEvent(dpy, &e);
     if (XFilterEvent(&e, None)) continue;
     switch (e.type) {
-      // The dock's Close button (Steam) asks politely with WM_DELETE_WINDOW: quit.
-      // The window bar's close button only hides the panel; FrameFX keeps running.
+      // Both the window bar's close button and the dock's Close send WM_DELETE_WINDOW: quit.
       case ClientMessage:
         if (Atom(e.xclient.data.l[0]) == Atom(wm_delete_)) alive = false;
         break;
