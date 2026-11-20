@@ -52,9 +52,10 @@ class Panel {
   // Steam-style widgets. Each returns true when the value changed / was clicked.
   bool slider_row(const char* label, const char* desc, float* v, float lo, float hi, const char* fmt,
                   float neutral, ImU32 fill);
-  bool toggle_row(const char* label, const char* desc, bool* v);
+  bool toggle_row(const char* label, const char* desc, bool* v, float reserve_right = 0);
   bool nav_item(const char* label, bool selected, float width);
   bool button(const char* label, bool primary, float width = 0);
+  bool arrow_button(const char* id, bool up);  // drawn triangle: the Steam font has no arrow glyphs
   bool chip(const char* label, bool selected);
   bool preset_card(const PresetEntry& e, bool selected, float width, float height);
   void page_title(const char* title, const char* subtitle = nullptr);

@@ -63,6 +63,35 @@ void advance_to(float x, float y) {
   ImGui::Dummy(ImVec2(1.0f, 0.0f));
 }
 
+// Word-wraps `s` to `wrap` pixels and keeps at most `max_lines`, ending with "..."
+// when something was cut (whole lines only, never half a line).
+std::string fit_lines(ImFont* f, const std::string& s, float wrap, int max_lines) {
+  const char* const b = s.c_str();
+  const char* const e = b + s.size();
+  const char* cur = b;
+  for (int line = 0; line < max_lines && cur < e; ++line) {
+    const bool last = line == max_lines - 1;
+    const char* br = f->CalcWordWrapPositionA(1.0f, cur, e, last ? wrap - 40.0f : wrap);
+    if (br <= cur) br = cur + 1;
+    if (last && br < e) {
+      std::string out(b, br);
+      while (!out.empty() && (out.back() == ' ' || out.back() == ',' || out.back() == '.' || out.back() == ':'))
+        out.pop_back();
+      return out + "...";
+    }
+    cur = br;
+    while (cur < e && (*cur == ' ' || *cur == '\n')) ++cur;
+  }
+  return s;
+}
+
+// Height of a settings row with an optional wrapped description.
+float row_height(ImFont* regular, ImFont* small, const char* desc, float wrap) {
+  if (!desc || !*desc) return 80.0f;
+  const float dh = small->CalcTextSizeA(small->FontSize, FLT_MAX, wrap, desc).y;
+  return std::max(100.0f, 16.0f + regular->FontSize + 6.0f + dh + 20.0f);
+}
+
 }  // namespace
 
 int Panel::page_count() { return int(sizeof(kPages) / sizeof(kPages[0])); }
@@ -205,9 +234,9 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, 
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x;
-  const float h = desc ? 100.0f : 80.0f;
   const float x1 = p.x + w;
   const float label_w = w - kControlW - 32;
+  const float h = row_height(fonts_.regular, fonts_.small, desc, label_w);
 
   const float ly = p.y + (desc ? 16.0f : (h - fonts_.regular->FontSize) * 0.5f);
   draw_text(dl, fonts_.regular, ImVec2(p.x, ly), kText, label);
@@ -250,12 +279,13 @@ bool Panel::slider_row(const char* label, const char* desc, float* v, float lo, 
   return changed;
 }
 
-bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
+bool Panel::toggle_row(const char* label, const char* desc, bool* v, float reserve_right) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x;
-  const float h = desc ? 100.0f : 80.0f;
+  const float desc_w = w - 140 - reserve_right;
+  const float h = row_height(fonts_.regular, fonts_.small, desc, desc_w);
   const float x1 = p.x + w;
 
   ImGui::SetNextItemAllowOverlap();  // let buttons drawn on top of the row take clicks
@@ -266,7 +296,7 @@ bool Panel::toggle_row(const char* label, const char* desc, bool* v) {
 
   const float ly = p.y + (desc ? 16.0f : (h - fonts_.regular->FontSize) * 0.5f);
   draw_text(dl, fonts_.regular, ImVec2(p.x, ly), kText, label);
-  if (desc) draw_text(dl, fonts_.small, ImVec2(p.x, ly + fonts_.regular->FontSize + 6), kDim, desc, w - 140);
+  if (desc) draw_text(dl, fonts_.small, ImVec2(p.x, ly + fonts_.regular->FontSize + 6), kDim, desc, desc_w);
   toggle_switch(ImVec2(x1, p.y + h * 0.5f), *v);
 
   dl->AddLine(ImVec2(p.x, p.y + h - 0.5f), ImVec2(x1, p.y + h - 0.5f), kLine, 1.0f);
@@ -310,6 +340,25 @@ bool Panel::button(const char* label, bool primary, float width) {
   return clicked;
 }
 
+bool Panel::arrow_button(const char* id, bool up) {
+  ImGui::PushID(id);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float s = 56.0f;
+  ImGui::InvisibleButton("##arrow", ImVec2(s, s));
+  const bool clicked = ImGui::IsItemClicked();
+  const bool hover = ImGui::IsItemHovered();
+  dl->AddRectFilled(p, ImVec2(p.x + s, p.y + s), hover ? IM_COL32(76, 84, 98, 255) : IM_COL32(61, 68, 80, 255), 6);
+  const ImVec2 c(p.x + s * 0.5f, p.y + s * 0.5f);
+  const float r = 10.0f;
+  if (up)
+    dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y + r * 0.6f), ImVec2(c.x - r, c.y + r * 0.6f), kText);
+  else
+    dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f), ImVec2(c.x, c.y + r), kText);
+  ImGui::PopID();
+  return clicked;
+}
+
 bool Panel::chip(const char* label, bool selected) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -336,9 +385,8 @@ bool Panel::preset_card(const PresetEntry& e, bool selected, float width, float 
   if (selected) dl->AddRect(p, ImVec2(p.x + width, p.y + height), kAccent, 8, 0, 3.0f);
   std::string title = e.label + (e.user ? "  ·  свой" : "");
   draw_text(dl, fonts_.bold, ImVec2(p.x + 22, p.y + 18), selected ? IM_COL32_WHITE : kText, title.c_str());
-  const ImVec4 clip(p.x, p.y, p.x + width - 16, p.y + height - 12);
-  dl->AddText(fonts_.small, fonts_.small->FontSize, ImVec2(p.x + 22, p.y + 26 + fonts_.bold->FontSize), kDim,
-              e.description.c_str(), nullptr, width - 44, &clip);
+  const std::string desc = fit_lines(fonts_.small, e.description, width - 44, 2);
+  draw_text(dl, fonts_.small, ImVec2(p.x + 22, p.y + 26 + fonts_.bold->FontSize), kDim, desc.c_str(), width - 44);
   ImGui::PopID();
   return clicked;
 }
@@ -409,7 +457,7 @@ void Panel::page_home() {
   section("Пресеты");
   const float avail = ImGui::GetContentRegionAvail().x;
   const int cols = 3;
-  const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, chh = 150.0f;
+  const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, chh = 136.0f;
   const ImVec2 start = ImGui::GetCursorScreenPos();
   for (size_t i = 0; i < presets_.size(); ++i) {
     const int c = int(i) % cols, r = int(i) / cols;
@@ -461,8 +509,10 @@ void Panel::page_color() {
   if (slider_row("Насыщенность", nullptr, &p.color.saturation, -1, 1, "%+.2f", 0, kAccent)) mark_colour();
   if (slider_row("Вибранс", "Усиливает блёклые цвета, не пережигая кожу", &p.color.vibrance, -1, 1, "%+.2f", 0, kAccent))
     mark_colour();
-  if (slider_row("Температура", "Холоднее  ←  →  теплее", &p.color.temperature, -1, 1, "%+.2f", 0, kWarn)) mark_colour();
-  if (slider_row("Оттенок", "Зеленее  ←  →  пурпурнее", &p.color.tint, -1, 1, "%+.2f", 0, IM_COL32(200, 110, 220, 255)))
+  if (slider_row("Температура", "Влево холоднее, вправо теплее", &p.color.temperature, -1, 1, "%+.2f", 0, kWarn))
+    mark_colour();
+  if (slider_row("Оттенок", "Влево зеленее, вправо пурпурнее", &p.color.tint, -1, 1, "%+.2f", 0,
+                 IM_COL32(200, 110, 220, 255)))
     mark_colour();
   if (slider_row("Фильтр синего", "Мягче для глаз вечером", &p.color.blue_filter, 0, 1, "%.2f", 0, kWarn)) mark_colour();
 
@@ -547,7 +597,8 @@ void Panel::page_shaders() {
       const std::string sub = (sh.description.empty() ? sh.file : sh.description) +
                               (sh.pre_stage ? "  ·  до цветокоррекции" : "  ·  после цветокоррекции");
       bool on = st.enabled;
-      if (toggle_row(sh.name.c_str(), sub.c_str(), &on)) {
+      const float arrows_w = 2 * 56 + 12 + 28;  // two arrow buttons left of the switch
+      if (toggle_row(sh.name.c_str(), sub.c_str(), &on, arrows_w)) {
         st.enabled = on;
         chain = true;
       }
@@ -569,15 +620,16 @@ void Panel::page_shaders() {
         }
         ImGui::Unindent(40);
       }
-      // Order buttons, right of the title line (left of the switch).
+      // Order buttons, left of the switch on the title row.
       const ImVec2 after = ImGui::GetCursorScreenPos();
-      ImGui::SetCursorScreenPos(ImVec2(p.x + w - 76 - 24 - 2 * 64 - 12, p.y + 20));
-      if (i > 0 && button("▲", false, 64)) {
+      const float ax = p.x + w - 76 - 28 - 2 * 56 - 12;
+      ImGui::SetCursorScreenPos(ImVec2(ax, p.y + 22));
+      if (i > 0 && arrow_button("up", true)) {
         move_from = i;
         move_to = i - 1;
       }
-      ImGui::SetCursorScreenPos(ImVec2(p.x + w - 76 - 24 - 64, p.y + 20));
-      if (i + 1 < int(list.size()) && button("▼", false, 64)) {
+      ImGui::SetCursorScreenPos(ImVec2(ax + 56 + 12, p.y + 22));
+      if (i + 1 < int(list.size()) && arrow_button("down", false)) {
         move_from = i;
         move_to = i + 1;
       }
