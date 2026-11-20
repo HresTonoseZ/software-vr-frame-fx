@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <unistd.h>
+
 #include <openvr.h>
 
 namespace {
@@ -101,6 +103,29 @@ void Haptics::pump(double now_s) {
       return;
     }
   find_overlay(now_s);
+  poll_visibility(now_s);
+}
+
+void Haptics::poll_visibility(double now_s) {
+  if (!connected_ || !overlay_ || !by_name_) return;
+  const bool v = vr::VROverlay()->IsOverlayVisible(overlay_);
+  if (v == visible_) return;
+  visible_ = v;
+  if (!v) hidden_at_s_ = now_s;
+  std::fprintf(stderr, "[framefx] vr: panel %s\n", v ? "shown" : "hidden");
+}
+
+// SteamVR hides the panel when the window bar's close button is pressed, and
+// gamescope then asks the window to close. Give it a moment to show up.
+bool Haptics::just_hidden(double now_s) {
+  for (int i = 0; i < 4; ++i) {
+    poll_visibility(now_s);
+    if (!visible_ && hidden_at_s_ >= 0 && now_s - hidden_at_s_ < 1.0) return true;
+    if (!connected_ || !overlay_ || !by_name_) return false;
+    usleep(100 * 1000);
+    now_s += 0.1;
+  }
+  return false;
 }
 
 void Haptics::play(Kind kind) {

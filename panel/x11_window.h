@@ -17,6 +17,12 @@ class X11Window {
   // Processes pending events into `io`. Returns false once the window was closed.
   // `had_input` is set when anything user-visible happened.
   bool pump(ImGuiIO& io, bool* had_input);
+  // True once per WM_DELETE_WINDOW request.
+  bool take_close_request() {
+    const bool r = close_requested_;
+    close_requested_ = false;
+    return r;
+  }
   // Waits up to `timeout_ms` for the next event (to idle cheaply).
   void wait(int timeout_ms);
   void swap();
@@ -35,6 +41,7 @@ class X11Window {
   void* dpy_ = nullptr;  // Display*
   unsigned long win_ = 0;
   unsigned long wm_delete_ = 0;
+  bool close_requested_ = false;
   void* im_ = nullptr;   // XIM
   void* ic_ = nullptr;   // XIC
   EGLDisplay egl_dpy_ = EGL_NO_DISPLAY;

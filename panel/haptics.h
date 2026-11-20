@@ -24,11 +24,15 @@ class Haptics {
 
   void pump(double now_s);  // call every loop iteration: (re)connects, drains events
   void play(Kind kind);
+  // True if the panel was hidden by SteamVR within the last second (the window
+  // bar's close button), as opposed to a close from the dock.
+  bool just_hidden(double now_s);
 
  private:
   bool connect();
   void disconnect();
   bool find_overlay(double now_s);
+  void poll_visibility(double now_s);
 
   std::function<unsigned long()> app_id_;
   std::string title_;
@@ -37,4 +41,6 @@ class Haptics {
   double next_find_s_ = 0;
   uint64_t overlay_ = 0;  // vr::VROverlayHandle_t of our panel, 0 if not found yet
   bool by_name_ = false;  // overlay_ was matched by its name, so it really is ours
+  bool visible_ = false;
+  double hidden_at_s_ = -1;
 };
