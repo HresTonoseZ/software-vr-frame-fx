@@ -35,7 +35,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include <unistd.h>
@@ -73,7 +72,7 @@ enum class Inject { None, Injected, Dirty };
 
 struct Slot {
   VkImage real = VK_NULL_HANDLE;
-  VkImage shadow = VK_NULL_HANDLE;
+  VkImage shadow = VK_NULL_HANDLE;  // scratch copy of the frame, the pass reads it
   VkDeviceMemory shadow_mem = VK_NULL_HANDLE;
   VkImageView shadow_view = VK_NULL_HANDLE;
   VkImageView real_view = VK_NULL_HANDLE;
@@ -138,9 +137,6 @@ struct DeviceData {
   VkPhysicalDeviceMemoryProperties mem{};
   VkPhysicalDeviceProperties props{};
   std::unordered_map<VkSwapchainKHR, std::unique_ptr<Swapchain>> swapchains;
-  // Swapchains created while asleep: left to the compositor untouched.
-  std::unordered_set<VkSwapchainKHR> sleeping;
-  uint64_t nudge_since_ns = 0;   // when we started asking for a swapchain rebuild
   uint64_t sleep_status_ns = 0;  // last kLayerSleeping status write
 
   // Tracking of the compositor's use of shadow images. Lock order: mtx, then track_mtx.
@@ -578,7 +574,7 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   auto& d = dv->d;
   VkDevice dev = dv->device;
 
-  // Shadow image the compositor renders into.
+  // Scratch image: a copy of the compositor's frame for the pass to sample.
   const bool mutable_fmt =
       src_view_format != sc.format || (ci.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
   std::vector<VkFormat> view_formats;
@@ -605,10 +601,8 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ii.usage = ci.imageUsage | VK_IMAGE_USAGE_SAMPLED_BIT;
-  ii.sharingMode = ci.imageSharingMode;
-  ii.queueFamilyIndexCount = ci.imageSharingMode == VK_SHARING_MODE_CONCURRENT ? ci.queueFamilyIndexCount : 0;
-  ii.pQueueFamilyIndices = ci.imageSharingMode == VK_SHARING_MODE_CONCURRENT ? ci.pQueueFamilyIndices : nullptr;
+  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   FX_CHECK(d.CreateImage(dev, &ii, nullptr, &s.shadow));
   if (!create_image_memory(dv, s.shadow, &s.shadow_mem)) return false;
@@ -724,7 +718,7 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
 
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
-    for (Slot& s : sc.slots) dv->shadow_images[s.shadow] = &s;
+    for (Slot& s : sc.slots) dv->shadow_images[s.real] = &s;  // the compositor renders into these
   }
   log_msg("managing swapchain %ux%u format %d (%u images, eyes=%d, src_linear=%d dst_linear=%d)", sc.extent.width,
           sc.extent.height, int(sc.format), n, sc.eyes, int(sc.src_linear), int(sc.dst_linear));
@@ -783,7 +777,7 @@ static void image_barrier(DeviceData* dv, VkCommandBuffer cmd, VkImage img, VkIm
   dv->d.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
-// Records the post-process pass for one slot: shadow (PRESENT_SRC) -> real (PRESENT_SRC).
+// Records the post-process pass for one slot, in place on the swapchain image (PRESENT_SRC -> PRESENT_SRC).
 static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last, uint32_t ring_idx, bool timed) {
   auto& d = dv->d;
   VkCommandBuffer cmd = s.cmd;
@@ -812,11 +806,24 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
     s.lut_ready = true;
   }
 
-  // The compositor left the shadow image in PRESENT_SRC (it thinks it is the
-  // swapchain image). This barrier also orders us after its rendering.
-  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+  // The compositor rendered into the swapchain image and left it in PRESENT_SRC.
+  // Copy it to the scratch image, then draw the processed frame back into it.
+  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+  VkImageCopy copy{};
+  copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.extent = {sc.extent.width, sc.extent.height, 1};
+  d.CmdCopyImage(cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                 &copy);
+  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT);
+  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
   VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rbi.renderPass = sc.rp;
@@ -831,10 +838,6 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
   d.CmdPushConstants(cmd, dv->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   d.CmdDraw(cmd, 3, 1, 0, 0);
   d.CmdEndRenderPass(cmd);
-
-  // Hand the shadow image back in the layout the compositor expects.
-  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
 
   if (last && timed) d.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dv->queries, ring_idx * 2 + 1);
   FX_CHECK(d.EndCommandBuffer(cmd));
@@ -1285,13 +1288,22 @@ static void finish_injection(DeviceData* dv, VkQueue queue, RingEntry& ring, uin
   }
 }
 
+// Reads the latest settings. False when there is nothing to do: FrameFX closed or
+// Processing off. Then the compositor's frames go out untouched, with no GPU work.
+static bool refresh_params(DeviceData* dv) {
+  framefx::Params p;
+  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;
+  return (dv->params.flags & framefx::kFlagEnabled) != 0;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
                                                   VkFence fence) {
   DeviceData* dv = get_device(key(queue));
   if (!dv->active) return dv->d.QueueSubmit(queue, count, submits, fence);
 
   std::unique_lock<std::mutex> l(dv->mtx);
-  if (dv->swapchains.empty()) {
+  if (dv->swapchains.empty() || !refresh_params(dv)) {
     l.unlock();
     return dv->d.QueueSubmit(queue, count, submits, fence);
   }
@@ -1313,9 +1325,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
     return dv->d.QueueSubmit(queue, count, submits, fence);
   }
 
-  framefx::Params p;
-  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1351,7 +1360,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
   if (!dv->active) return dv->d.QueueSubmit2(queue, count, submits, fence);
 
   std::unique_lock<std::mutex> l(dv->mtx);
-  if (dv->swapchains.empty()) {
+  if (dv->swapchains.empty() || !refresh_params(dv)) {
     l.unlock();
     return dv->d.QueueSubmit2(queue, count, submits, fence);
   }
@@ -1376,9 +1385,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
     return dv->d.QueueSubmit2(queue, count, submits, fence);
   }
 
-  framefx::Params p;
-  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1421,19 +1427,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const 
       access(framefx::kill_switch_file().c_str(), F_OK) == 0)
     return dv->d.CreateSwapchainKHR(device, ci, alloc, out);
 
-  // Asleep (FrameFX closed or Processing off): hand the compositor its real images.
-  if (!framefx::processing_wanted(g_shm)) {
-    VkResult r = dv->d.CreateSwapchainKHR(device, ci, alloc, out);
-    if (r == VK_SUCCESS) {
-      std::lock_guard<std::mutex> l(dv->mtx);
-      dv->sleeping.insert(*out);
-      log_msg("sleeping: swapchain %ux%u left untouched", ci->imageExtent.width, ci->imageExtent.height);
-    }
-    return r;
-  }
-
   VkSwapchainCreateInfoKHR mod = *ci;
-  mod.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  // The pass copies the frame out (TRANSFER_SRC) and draws it back (COLOR_ATTACHMENT).
+  mod.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   VkResult r = dv->d.CreateSwapchainKHR(device, &mod, alloc, out);
   if (r != VK_SUCCESS) return r;
 
@@ -1463,7 +1459,6 @@ static VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapcha
   DeviceData* dv = get_device(key(device));
   {
     std::lock_guard<std::mutex> l(dv->mtx);
-    dv->sleeping.erase(swapchain);
     auto it = dv->swapchains.find(swapchain);
     if (it != dv->swapchains.end()) {
       wait_our_work(dv);
@@ -1472,60 +1467,6 @@ static VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapcha
     }
   }
   dv->d.DestroySwapchainKHR(device, swapchain, alloc);
-}
-
-static VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t* count,
-                                                            VkImage* images) {
-  DeviceData* dv = get_device(key(device));
-  std::lock_guard<std::mutex> l(dv->mtx);
-  auto it = dv->swapchains.find(swapchain);
-  if (it == dv->swapchains.end()) return dv->d.GetSwapchainImagesKHR(device, swapchain, count, images);
-  const auto& slots = it->second->slots;
-  if (!images) {
-    *count = uint32_t(slots.size());
-    return VK_SUCCESS;
-  }
-  const uint32_t n = std::min<uint32_t>(*count, uint32_t(slots.size()));
-  for (uint32_t i = 0; i < n; ++i) images[i] = slots[i].shadow;
-  *count = n;
-  return n < slots.size() ? VK_INCOMPLETE : VK_SUCCESS;
-}
-
-// Sleep/wake bookkeeping for one present. Returns VK_SUCCESS, or the result that
-// asks the compositor to rebuild its swapchain because the wanted state changed:
-// VK_SUBOPTIMAL_KHR first, VK_ERROR_OUT_OF_DATE_KHR if that is ignored for 2 s.
-static VkResult sleep_check(DeviceData* dv, const VkPresentInfoKHR* pi) {
-  std::lock_guard<std::mutex> l(dv->mtx);
-  const bool wanted = framefx::processing_wanted(g_shm);
-  bool asleep = false, mismatch = false;
-  for (uint32_t i = 0; i < pi->swapchainCount; ++i) {
-    if (dv->swapchains.count(pi->pSwapchains[i])) {
-      mismatch |= !wanted;
-    } else if (dv->sleeping.count(pi->pSwapchains[i])) {
-      asleep = true;
-      mismatch |= wanted;
-    }
-  }
-  const uint64_t now = framefx::monotonic_ns();
-  if (asleep) {
-    dv->frames += 1;  // the crash guard counts healthy frames while asleep too
-    if (dv->frames == kGuardResetFrames) write_guard(0);
-    if (now - dv->sleep_status_ns >= 250000000ull) {
-      dv->sleep_status_ns = now;
-      write_status(framefx::kLayerSleeping);
-    }
-  }
-  if (!mismatch) {
-    dv->nudge_since_ns = 0;
-    return VK_SUCCESS;
-  }
-  if (!dv->nudge_since_ns) {
-    dv->nudge_since_ns = now;
-    log_msg("%s: asking the compositor to rebuild its swapchain", wanted ? "waking up" : "going to sleep");
-  }
-  if (now - dv->nudge_since_ns < 2000000000ull) return VK_SUBOPTIMAL_KHR;
-  if (now - dv->nudge_since_ns < 2020000000ull) log_msg("VK_SUBOPTIMAL_KHR ignored; using VK_ERROR_OUT_OF_DATE_KHR");
-  return VK_ERROR_OUT_OF_DATE_KHR;
 }
 
 static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresentInfoKHR* pi) {
@@ -1550,6 +1491,16 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
   dv->frames += 1;
   if (dv->frames == kGuardResetFrames) write_guard(0);
 
+  if (!refresh_params(dv)) {  // off: the frame goes out as the compositor drew it
+    const uint64_t now = framefx::monotonic_ns();
+    if (now - dv->sleep_status_ns >= 250000000ull) {
+      dv->sleep_status_ns = now;
+      write_status(framefx::kLayerSleeping);
+    }
+    l.unlock();
+    return dv->d.QueuePresentKHR(queue, pi);
+  }
+
   if (todo.empty()) {
     publish_stats(dv, *work[0].first, framefx::kPassInjected);
     l.unlock();
@@ -1562,9 +1513,6 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
     l.unlock();
     return dv->d.QueuePresentKHR(queue, pi);  // frames stay stale; the crash guard handles repeats
   }
-  framefx::Params p;
-  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
-  if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;  // until the rebuild
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
   const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
@@ -1619,9 +1567,7 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
 static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
   DeviceData* dv = get_device(key(queue));
   if (!dv->active) return dv->d.QueuePresentKHR(queue, pi);
-  const VkResult nudge = sleep_check(dv, pi);
-  const VkResult r = present_processed(dv, queue, pi);
-  return (r == VK_SUCCESS && nudge != VK_SUCCESS) ? nudge : r;
+  return present_processed(dv, queue, pi);
 }
 
 // -------------------------------------------------------------- lookup --
@@ -1639,7 +1585,6 @@ static const Hook kDeviceHooks[] = {
     {"vkGetDeviceQueue2", FX_FN(GetDeviceQueue2), true},
     {"vkCreateSwapchainKHR", FX_FN(CreateSwapchainKHR), false},
     {"vkDestroySwapchainKHR", FX_FN(DestroySwapchainKHR), false},
-    {"vkGetSwapchainImagesKHR", FX_FN(GetSwapchainImagesKHR), false},
     {"vkQueuePresentKHR", FX_FN(QueuePresentKHR), false},
     {"vkQueueSubmit", FX_FN(QueueSubmit), false},
     {"vkQueueSubmit2", FX_FN(QueueSubmit2), false},
