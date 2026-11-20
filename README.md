@@ -51,18 +51,13 @@ glslangValidator, заголовки EGL и GLES.
 ## Установка на шлем
 
 1. На шлеме: Settings → System → **Developer Mode**. Задайте пароль и включите SSH.
-2. **Этап 0 — проверка, ничего не меняет:**
-   ```powershell
-   .\packaging\deploy.ps1 -Probe
-   ```
-   Покажет, работает ли `vrcompositor` через Vulkan, запущен ли он в контейнере,
-   какие неявные слои видит и где лежит `libopenvr_api.so`.
-3. Установка:
-   ```powershell
-   .\packaging\deploy.ps1 -FrameHost frame.local
-   ```
-   Можно и вручную: распакуйте архив на шлеме и выполните `bash framefx/install.sh`.
-4. Перезапустите SteamVR. Панель FrameFX регистрируется в SteamVR, но
+2. На ПК дважды щёлкните **`Install.bat`**. Он спросит адрес шлема (Enter —
+   `frame.local`), сам скачает последнюю сборку из ветки `builds` и установит её
+   за одно SSH-соединение (пароль, если нет ключа, спросят один раз).
+   Удалить: **`Uninstall.bat`**.
+   Без `.bat`: `.\packaging\deploy.ps1 [-FrameHost адрес] [-Uninstall] [-Probe]`;
+   `-Probe` — проверка шлема, ничего не меняет.
+3. Перезапустите SteamVR. Панель FrameFX регистрируется в SteamVR, но
    **сама не запускается**: включайте её сами (в настройках SteamVR среди
    оверлеев при запуске или командой `~/.local/share/framefx/framefx-overlay`).
    Слой работает и без запущенной панели, с последними сохранёнными настройками.
@@ -81,16 +76,13 @@ glslangValidator, заголовки EGL и GLES.
 | Ярлык на рабочем столе | `~/Desktop/FrameFX.desktop` |
 | Общее состояние в памяти (исчезает после перезагрузки) | `/run/user/1000/framefx/` |
 
-Установочный архив распаковывается в `/tmp` (оперативная память) и удаляется
-сразу после установки.
+Пакет передаётся по SSH прямо в `/tmp` (оперативная память), распаковывается
+там и удаляется сразу после установки.
 
-**Удаление убирает всё перечисленное**, включая настройки, запись в
+**`Uninstall.bat` убирает всё перечисленное**, включая настройки, запись в
 `appconfig.json`, ключ FrameFX в `steamvr.vrsettings` и журнал SteamVR
-`vrclient_framefx-overlay.txt`:
-
-```powershell
-.\packaging\deploy.ps1 -Uninstall
-```
+`vrclient_framefx-overlay.txt`. Проверено на шлеме: после удаления не остаётся
+ни одного файла FrameFX.
 
 На самом шлеме: `bash ~/.local/share/framefx/install.sh --uninstall`
 (с `--keep-settings`, чтобы оставить настройки).
