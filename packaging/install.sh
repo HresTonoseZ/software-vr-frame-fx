@@ -10,6 +10,8 @@
 #   ~/.local/share/framefx/                          program, settings (user/), logs (logs/)
 #   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json
 #   one entry in ~/.config/openvr/config/appconfig.json (SteamVR app registration)
+#   ~/.local/share/applications/framefx.desktop     launcher (Steam Frame "+" menu, app menu)
+#   ~/Desktop/FrameFX.desktop                        desktop shortcut
 #   $XDG_RUNTIME_DIR/framefx/                        shared state in RAM, gone after reboot
 # No root, the read-only system partition is never touched.
 set -euo pipefail
@@ -22,6 +24,9 @@ LOGS="$DATA/logs"
 LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_framefx.json"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx"
 OPENVR_CFG="$HOME/.config/openvr/config"
+APP_LAUNCHER="$DATA_HOME/applications/framefx.desktop"
+DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+DESKTOP_LAUNCHER="$DESKTOP_DIR/FrameFX.desktop"
 STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"
 # Locations used by versions before 0.2 (migrated on update, removed on uninstall).
 LEGACY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"
@@ -72,6 +77,35 @@ PY
 
 stop_overlay() { pkill -x framefx-overlay 2>/dev/null || true; }
 
+# Launcher for the app menu (also listed under "+" in the Steam Frame dashboard)
+# and a desktop shortcut. Starting it opens the FrameFX panel in the dashboard.
+write_launchers() {
+  mkdir -p "$(dirname "$APP_LAUNCHER")"
+  cat > "$APP_LAUNCHER" <<EOF
+[Desktop Entry]
+Type=Application
+Name=FrameFX
+GenericName=Постобработка картинки
+Comment=Резкость, уровни и цвет всей картинки в шлеме
+Exec=$DATA/framefx-overlay
+Icon=$DATA/icon.png
+Terminal=false
+Categories=Utility;Graphics;
+StartupNotify=false
+EOF
+  chmod 644 "$APP_LAUNCHER"
+  if [ -d "$DESKTOP_DIR" ]; then
+    cp "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
+    chmod 755 "$DESKTOP_LAUNCHER"  # KDE only runs executable desktop files
+  fi
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$APP_LAUNCHER")" 2>/dev/null || true
+}
+
+remove_launchers() {
+  rm -f "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$APP_LAUNCHER")" 2>/dev/null || true
+}
+
 uninstall() {
   local keep_settings="$1"
   if [ -x "$DATA/framefx-overlay" ]; then
@@ -79,6 +113,7 @@ uninstall() {
   fi
   stop_overlay
   rm -f "$LAYER_JSON"
+  remove_launchers
   scrub_steamvr_config
   rm -rf "$RUNTIME" "$LEGACY_CONF" "$LEGACY_STATE"
   rm -f "$STEAM_LOG"
@@ -148,6 +183,7 @@ fi
 # Absolute library path: a relative one is resolved differently by loaders.
 sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"
 rm -f "$LOGS/crashguard"
+write_launchers
 
 "$DATA/framefx-overlay" --apply >/dev/null 2>&1 || true
 if "$DATA/framefx-overlay" --install "$DATA/framefx.vrmanifest"; then

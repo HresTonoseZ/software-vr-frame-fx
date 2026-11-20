@@ -101,6 +101,8 @@ python3, glslangValidator, заголовки EGL и GLES (библиотеку 
 | Всё своё: программа, настройки (`user/`), журналы (`logs/`) | `~/.local/share/framefx/` |
 | Манифест слоя | `~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json` |
 | Регистрация панели | одна строка в `~/.config/openvr/config/appconfig.json` |
+| Ярлык (меню «+» в Steam Frame, меню приложений) | `~/.local/share/applications/framefx.desktop` |
+| Ярлык на рабочем столе | `~/Desktop/FrameFX.desktop` |
 | Общее состояние в памяти (исчезает после перезагрузки) | `/run/user/1000/framefx/` |
 
 Установочный архив распаковывается в `/tmp` (оперативная память) и удаляется
