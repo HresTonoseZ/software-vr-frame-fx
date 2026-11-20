@@ -203,16 +203,6 @@ int run_window(framefx::Shm* shm) {
     if (input) redraw_frames = 3;  // ImGui needs a few frames to settle after input
     const double t = now_s();
     haptics.pump(t);
-    if (win.take_close_request()) {
-      // Window bar close: SteamVR just hid the panel. FrameFX keeps running and
-      // stays in the dock. Dock Close (or a desktop close): quit.
-      if (haptics.just_hidden(t)) {
-        std::fprintf(stderr, "[framefx] window closed; FrameFX keeps running\n");
-      } else {
-        std::fprintf(stderr, "[framefx] quit requested\n");
-        break;
-      }
-    }
     if (panel.tick(t)) redraw_frames = std::max(redraw_frames, 1);
     if (redraw_frames > 0) {
       render(panel, win.width(), win.height(), float(std::max(1e-3, t - last)));
