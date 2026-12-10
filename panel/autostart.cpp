@@ -37,6 +37,16 @@ int sh(const std::string& cmd) { return std::system((cmd + " >/dev/null 2>&1").c
 
 }  // namespace
 
+void use_main_session() {
+  const std::string main_dir = "/run/user/" + std::to_string(getuid());
+  const char* cur = std::getenv("XDG_RUNTIME_DIR");
+  if (cur && main_dir == cur) return;
+  struct stat st;
+  if (stat((main_dir + "/bus").c_str(), &st) != 0) return;  // no main session to switch to
+  setenv("XDG_RUNTIME_DIR", main_dir.c_str(), 1);
+  setenv("DBUS_SESSION_BUS_ADDRESS", ("unix:path=" + main_dir + "/bus").c_str(), 1);
+}
+
 bool enabled(const std::string& app) { return access(wants_link(app).c_str(), F_OK) == 0; }
 
 bool set(const std::string& app, const std::string& description, const std::string& exec, bool on,

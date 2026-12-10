@@ -309,6 +309,7 @@ int run_service(framefx::Shm* shm) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  autostart::use_main_session();  // before the shared state is mapped
   framefx::Shm* shm = framefx::shm_open_or_create(framefx::shm_init_from_saved_state, nullptr);
   if (!shm) {
     std::perror("[framefx] shared state");

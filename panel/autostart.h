@@ -1,11 +1,17 @@
 // "Start with the headset": a systemd user service bound to steamvr.service, so
 // it starts and stops together with SteamVR and keeps the saved settings
-// active without the window. The same code in FrameAwake and FrameFX.
+// active. The same code in FrameAwake and FrameFX.
 #pragma once
 
 #include <string>
 
 namespace autostart {
+
+// Desktop Mode on the Steam Frame is a nested Plasma session with its own
+// XDG_RUNTIME_DIR and D-Bus. Call first in main(): switches to the user's main
+// session, so locks, shared memory and systemd --user are the same wherever the
+// app was started from.
+void use_main_session();
 
 // `app` names the unit: <app>-autostart.service.
 bool enabled(const std::string& app);
