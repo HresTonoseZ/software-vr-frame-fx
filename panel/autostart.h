@@ -1,0 +1,23 @@
+// "Start with the headset": a systemd user service bound to steamvr.service, so
+// it starts and stops together with SteamVR and keeps the saved settings
+// active without the window. The same code in FrameAwake and FrameFX.
+#pragma once
+
+#include <string>
+
+namespace autostart {
+
+// `app` names the unit: <app>-autostart.service.
+bool enabled(const std::string& app);
+// Writes and enables the unit (and starts it now if SteamVR runs), or stops,
+// disables and removes it. `exec` is the command the service runs.
+bool set(const std::string& app, const std::string& description, const std::string& exec, bool on,
+         std::string* err);
+
+// Lock held by the running service / the open window ($XDG_RUNTIME_DIR/<app>/).
+std::string runtime_dir(const std::string& app);
+bool lock_held(const std::string& app, const char* name);  // e.g. "service.lock", "panel.lock"
+// Takes a lock for the life of the process. False if someone else holds it.
+bool take_lock(const std::string& app, const char* name);
+
+}  // namespace autostart

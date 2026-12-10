@@ -36,6 +36,9 @@ class Panel {
   // Returns true if the panel should be redrawn (e.g. status changed).
   bool tick(double now_s);
 
+  // Writes pending changes now (the window is closing).
+  void save_now();
+
   // The window should close (after Uninstall).
   bool wants_quit() const { return quit_; }
 
@@ -73,6 +76,7 @@ class Panel {
                   ImU32 fill);
   bool nav_item(const char* label, bool selected, float width);
   bool button(const char* label, bool primary, float width = 0, bool danger = false);
+  bool switch_row(const char* label, const char* desc, bool on);
   bool preset_card(const PresetEntry& e, bool selected, float width, float height);
   void page_title(const char* title, const char* subtitle = nullptr);
   void section(const char* title);
@@ -115,6 +119,9 @@ class Panel {
   UiFonts fonts_;
   std::string exe_dir_;
   bool quit_ = false;
+  bool autostart_ = false;
+  int saved_page_ = -1;
+  void save_ui();  // remembers the open page
   bool preview_ = false;
   framefx::StateApplier applier_;
   framefx::RuntimeState state_;

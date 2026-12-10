@@ -112,6 +112,7 @@ EOF
 
 uninstall() {
   local keep_settings="$1"
+  [ -x "$DATA/framefx-panel" ] && "$DATA/framefx-panel" autostart off >/dev/null 2>&1 || true
   stop_panel
   rm -f "$LAYER_JSON" "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
   if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK")" = "$DATA/framefx-panel" ]; then rm -f "$CLI_LINK"; fi
@@ -183,6 +184,12 @@ write_launchers
 mkdir -p "$(dirname "$CLI_LINK")"
 ln -sfn "$DATA/framefx-panel" "$CLI_LINK"
 "$DATA/framefx-panel" --apply >/dev/null 2>&1 || true
+# "Start with the headset": rewrite the unit for this version and start it again
+# (stop_panel above also stopped the service).
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+if [ -e "$UNIT_DIR/steamvr.service.wants/framefx-autostart.service" ]; then
+  "$DATA/framefx-panel" autostart on >/dev/null 2>&1 || true
+fi
 
 echo
 echo "FrameFX installed: $DATA"

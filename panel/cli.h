@@ -1,6 +1,8 @@
 // FrameFX command-line API (see cli.cpp) and build information.
 #pragma once
 
+#include <string>
+
 #include "framefx_shm.h"
 
 #ifndef FRAMEFX_VERSION
@@ -18,4 +20,6 @@ constexpr const char* kFrameFxRepo = FRAMEFX_REPO;      // owner/name on GitHub
 
 // True if argv[1] is an API command rather than a window option.
 bool is_cli_command(const char* arg);
+// "Start with the headset" (see autostart.h).
+bool set_autostart(bool on, std::string* err);
 int run_cli(int argc, char** argv, framefx::Shm* shm, bool window_open);

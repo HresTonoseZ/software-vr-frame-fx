@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(framefx VERSION 0.4.0 LANGUAGES C CXX)
+project(framefx VERSION 0.5.0 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
 option(FRAMEFX_BUILD_PANEL "Build the settings panel" ON)
@@ -91,6 +91,7 @@ if(FRAMEFX_BUILD_PANEL)
   add_executable(framefx-panel
     panel/main.cpp
     panel/cli.cpp
+    panel/autostart.cpp
     panel/panel.cpp
     panel/x11_window.cpp
     panel/gl_context.cpp

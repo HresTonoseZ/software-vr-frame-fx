@@ -8,6 +8,8 @@
 //   framefx set <key> <value>            e.g. set sharpen.strength 1.2, set tone.gain 1,1,1.1
 //   framefx reset                        back to the Neutral preset
 //   framefx update [--install]           check GitHub for a newer build / install it
+//   framefx autostart on|off             start with the headset (settings stay active while SteamVR runs)
+//   framefx service                      what autostart runs (until SteamVR stops)
 //   framefx version
 //
 // Commands change ~/.local/share/framefx/user/current.json; an open FrameFX
@@ -32,6 +34,7 @@
 #include <nlohmann/json.hpp>
 
 #include "apply.h"
+#include "autostart.h"
 #include "framefx_shm.h"
 #include "preset.h"
 
@@ -153,7 +156,9 @@ json status_json(fxp::Shm* shm, const fxp::RuntimeState& s, bool window_open) {
           {"commit", kFrameFxCommit},
           {"enabled", s.enabled},
           {"window_open", window_open},
-          {"processing", s.enabled && window_open},
+          {"autostart", autostart::enabled("framefx")},
+          {"service_running", autostart::lock_held("framefx", "service.lock")},
+          {"processing", s.enabled && (window_open || autostart::lock_held("framefx", "service.lock"))},
           {"layer", layer},
           {"preset", {{"id", id}, {"name", s.preset.name}, {"file", s.preset_file}, {"modified", modified(s)}}},
           {"settings", preset_obj(s.preset)}};
@@ -228,6 +233,7 @@ int usage() {
       "  framefx set <key> <value>      e.g. set sharpen.strength 1.2 / set tone.gain 1,1,1.1\n"
       "  framefx reset                  back to the Neutral preset\n"
       "  framefx update [--install]     check GitHub for a newer build, or install it\n"
+      "  framefx autostart on|off       start with the headset: settings stay active while SteamVR runs\n"
       "  framefx version\n"
       "\n"
       "Processing runs while the FrameFX window is open. Add --pretty for indented JSON.\n"
@@ -255,6 +261,11 @@ int update(const Options& o) {
 
 // Anything that is not a window option (--apply, --snapshot) goes to the API,
 // so a mistyped command gets an error instead of opening the window.
+bool set_autostart(bool on, std::string* err) {
+  return autostart::set("framefx", "FrameFX: post-processing while SteamVR runs",
+                        self_dir() + "/framefx-panel service", on, err);
+}
+
 bool is_cli_command(const char* arg) {
   return std::strcmp(arg, "--apply") != 0 && std::strcmp(arg, "--snapshot") != 0;
 }
@@ -279,6 +290,16 @@ int run_cli(int argc, char** argv, fxp::Shm* shm, bool window_open) {
     return 0;
   }
   if (cmd == "update") return update(o);
+  if (cmd == "autostart") {
+    if (args.size() == 2 && (args[1] == "on" || args[1] == "off")) {
+      std::string err;
+      if (!set_autostart(args[1] == "on", &err)) return fail(err, o);
+    } else if (args.size() != 1) {
+      return fail("usage: framefx autostart [on|off]", o, 2);
+    }
+    print(status_json(shm, fxp::load_state_or_default(), window_open), o);
+    return 0;
+  }
 
   fxp::RuntimeState s = fxp::load_state_or_default();
   if (cmd == "status") return print(status_json(shm, s, window_open), o), 0;

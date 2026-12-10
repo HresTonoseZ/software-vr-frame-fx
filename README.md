@@ -9,7 +9,7 @@ Sharpness, colour and levels for the **whole Steam Frame image**: games, the Ste
 **From the headset:** in Desktop Mode open **Konsole** and run
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-post-processing/main/packaging/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-frame-fx/main/packaging/get.sh | bash
 ```
 
 **From a PC:** on the headset enable **Settings → System → Developer Mode** and SSH, then double-click

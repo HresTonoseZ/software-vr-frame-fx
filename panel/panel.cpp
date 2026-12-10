@@ -7,12 +7,15 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <fstream>
+
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
 
+#include "autostart.h"
 #include "cli.h"
 
 namespace fxp = framefx;
@@ -134,6 +137,25 @@ Panel::Panel(fxp::Shm* shm, const UiFonts& fonts, std::string exe_dir)
   else
     state_.preset_file.clear();  // the file is gone: nothing to compare against
   reload_presets();
+  autostart_ = autostart::enabled("framefx");
+  // The page that was open last time.
+  std::ifstream f(fxp::config_dir() + "/ui.json");
+  const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+  if (j.is_object()) page_ = std::clamp(j.value("page", 0), 0, page_count() - 1);
+  saved_page_ = page_;
+}
+
+void Panel::save_ui() {
+  if (page_ == saved_page_) return;
+  saved_page_ = page_;
+  fxp::make_dirs(fxp::config_dir());
+  std::ofstream(fxp::config_dir() + "/ui.json") << nlohmann::json{{"page", page_}}.dump() << std::endl;
+}
+
+void Panel::save_now() {
+  if (!save_pending_) return;
+  fxp::make_dirs(fxp::config_dir());
+  if (fxp::write_text_file_atomic(fxp::state_file(), fxp::state_to_json(state_))) save_pending_ = false;
 }
 
 Panel::~Panel() {
@@ -509,6 +531,21 @@ bool Panel::preset_card(const PresetEntry& e, bool selected, float width, float 
   return clicked;
 }
 
+bool Panel::switch_row(const char* label, const char* desc, bool on) {
+  ImGui::PushID(label);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float w = ImGui::GetContentRegionAvail().x, h = 104.0f;
+  const bool clicked = interact(ImGui::InvisibleButton("##switch", ImVec2(w, h)));
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::IsItemHovered() ? kCardHover : kCard, 8);
+  draw_text(dl, fonts_.bold, ImVec2(p.x + 24, p.y + 18), kText, label);
+  draw_text(dl, fonts_.small, ImVec2(p.x + 24, p.y + 26 + fonts_.bold->FontSize), kDim, desc, w - 160);
+  toggle_switch(ImVec2(p.x + w - 24, p.y + h * 0.5f), on);
+  advance_to(p.x, p.y + h + 4);
+  ImGui::PopID();
+  return clicked;
+}
+
 void Panel::page_title(const char* title, const char* subtitle) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -694,6 +731,19 @@ void Panel::page_home() {
   else
     preset_grid(true);
   preset_actions();
+
+  section("Startup");
+  if (switch_row("Start with the headset",
+                 "Your settings come back every time SteamVR starts and stay active with this window closed.",
+                 autostart_)) {
+    std::string err;
+    if (set_autostart(!autostart_, &err)) {
+      autostart_ = !autostart_;
+      toast(autostart_ ? "Starts with the headset and keeps your settings" : "Works only while this window is open");
+    } else {
+      toast("Error: " + err, 5.0);
+    }
+  }
 }
 
 void Panel::page_detail() {
@@ -770,6 +820,7 @@ void Panel::page_developers() {
   command_row("framefx get · set sharpen.strength 1.2", "Read the settings / change one (keys as in framefx get)");
   command_row("framefx set tone.gain 1,1,1.1", "Three values for lift, gamma and gain (red, green, blue)");
   command_row("framefx reset", "Back to the Neutral preset");
+  command_row("framefx autostart on · off", "Start with the headset: settings stay active while SteamVR runs");
   command_row("framefx update [--install]", "Check GitHub for a newer build, or install it");
   ImGui::Dummy(ImVec2(1, 16));
   note("Path: ~/.local/bin/framefx. Exit code 0 on success, 1 on error (see \"error\"), 2 on bad usage. "
@@ -875,6 +926,7 @@ void Panel::draw() {
   ImGui::PopStyleColor();
   ImGui::PopStyleVar(2);
 
+  if (!preview_) save_ui();
   // A tick when the pointer moves onto a different control.
   if (hovered_now_ && hovered_now_ != hovered_last_) feedback(Feedback::Hover);
   hovered_last_ = hovered_now_;

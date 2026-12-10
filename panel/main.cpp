@@ -3,6 +3,8 @@
 //   framefx-panel                         open the settings window
 //   framefx-panel --apply                 push saved settings into the layer and exit
 //   framefx-panel --snapshot out.png [n]  render page n to a PNG (no display needed)
+//   framefx-panel service                 keeps the saved settings active while SteamVR
+//                                         runs (the "Start with the headset" unit)
 //   framefx <command>                     the JSON API (cli.cpp); `framefx` is a link
 //                                         to framefx-panel
 //
@@ -22,9 +24,11 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "apply.h"
+#include "autostart.h"
 #include "cli.h"
 #include "framefx_shm.h"
 #include "gl_context.h"
@@ -249,11 +253,50 @@ int run_window(framefx::Shm* shm) {
     }
   }
 
-  shm->processing_wanted.store(0, std::memory_order_release);  // FrameFX quit: the layer goes to sleep
+  panel.save_now();  // a change made just before closing is kept
+  // FrameFX quit: the layer goes to sleep, unless "Start with the headset" keeps it running.
+  if (!autostart::lock_held("framefx", "service.lock")) shm->processing_wanted.store(0, std::memory_order_release);
   unlink(window_file().c_str());
   ImGui_ImplOpenGL3_Shutdown();
   ImGui::DestroyContext();
   win.close();
+  return 0;
+}
+
+long long state_mtime() {
+  struct stat st;
+  if (stat(framefx::state_file().c_str(), &st) != 0) return 0;
+  return (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+}
+
+// "Start with the headset": runs while SteamVR runs. With the window closed it
+// keeps the saved settings in the layer (and follows API changes); the window
+// takes over while it is open.
+int run_service(framefx::Shm* shm) {
+  if (!autostart::take_lock("framefx", "service.lock")) return 0;
+  struct sigaction sa {};
+  sa.sa_handler = on_signal;
+  sigaction(SIGTERM, &sa, nullptr);
+  sigaction(SIGINT, &sa, nullptr);
+  sigaction(SIGHUP, &sa, nullptr);
+  framefx::StateApplier applier;
+  long long applied = -1;
+  bool had_window = true;
+  while (!g_stop) {
+    const bool win = window_open();
+    if (!win) {
+      const long long m = state_mtime();
+      if (m != applied || had_window) {
+        applied = m;
+        const framefx::RuntimeState s = framefx::load_state_or_default();
+        applier.apply(shm, s, true);
+        shm->processing_wanted.store(s.enabled ? 1u : 0u, std::memory_order_release);
+      }
+    }
+    had_window = win;
+    usleep(250 * 1000);
+  }
+  if (!window_open()) shm->processing_wanted.store(0, std::memory_order_release);
   return 0;
 }
 
@@ -266,7 +309,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   int rc = 0;
-  if (argc >= 2 && is_cli_command(argv[1])) {
+  if (argc >= 2 && std::strcmp(argv[1], "service") == 0) {
+    rc = run_service(shm);
+  } else if (argc >= 2 && is_cli_command(argv[1])) {
     rc = run_cli(argc, argv, shm, window_open());
   } else if (argc >= 2 && std::strcmp(argv[1], "--apply") == 0) {
     framefx::StateApplier a;
