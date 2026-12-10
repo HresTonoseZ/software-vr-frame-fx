@@ -41,6 +41,11 @@ class Panel {
 
   // For snapshots: pick a page to render.
   void set_page(int page) { page_ = page; }
+  // Snapshots: show the window as it looks while processing (nothing is applied).
+  void set_preview(bool on) {
+    preview_ = on;
+    if (on) state_.enabled = true;
+  }
   static int page_count();
 
  private:
@@ -110,6 +115,7 @@ class Panel {
   UiFonts fonts_;
   std::string exe_dir_;
   bool quit_ = false;
+  bool preview_ = false;
   framefx::StateApplier applier_;
   framefx::RuntimeState state_;
   framefx::Preset loaded_;  // the preset file's settings, to detect edits

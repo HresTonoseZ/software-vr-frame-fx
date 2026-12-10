@@ -118,7 +118,7 @@ if(FRAMEFX_BUILD_PANEL)
   install(FILES panel/icon.png DESTINATION .)
 endif()
 install(DIRECTORY presets/ DESTINATION presets FILES_MATCHING PATTERN "*.json")
-install(PROGRAMS packaging/install.sh packaging/probe.sh packaging/update.sh DESTINATION .)
+install(PROGRAMS packaging/install.sh packaging/uninstall.sh packaging/probe.sh packaging/update.sh DESTINATION .)
 
 # --------------------------------------------------------------- tests --
 if(FRAMEFX_BUILD_TESTS)

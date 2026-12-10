@@ -171,7 +171,7 @@ fi
 
 # Program files: replace everything except user/ and logs/.
 find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
-install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/probe.sh" "$SRC/update.sh" "$DATA/"
+install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/uninstall.sh" "$SRC/probe.sh" "$SRC/update.sh" "$DATA/"
 install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/icon.png" "$DATA/"
 mkdir -p "$DATA/presets"
 install -m 644 "$SRC"/presets/*.json "$DATA/presets/"

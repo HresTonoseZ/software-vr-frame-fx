@@ -366,6 +366,7 @@ void Panel::toast(const std::string& text, double seconds) {
 
 std::string Panel::status_line(bool* ok) const {
   *ok = false;
+  if (preview_) return *ok = true, std::string("Running");
   fxp::Stats st;
   if (!shm_ || !fxp::seq_read(shm_->stats, st) || st.status == fxp::kLayerNotSeen)
     return "Layer not started yet. Restart SteamVR.";

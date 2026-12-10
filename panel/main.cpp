@@ -191,6 +191,7 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
   if (!gl.init(kWidth, kHeight)) return 1;
   UiFonts fonts = setup_imgui(kWidth, kHeight);
   Panel panel(shm, fonts, exe_dir());
+  panel.set_preview(true);
   panel.set_page(std::clamp(page, 0, Panel::page_count() - 1));
   gl.bind_target();
   for (int i = 0; i < 3; ++i) render(panel, kWidth, kHeight, 1.0f / 60.0f);  // let layout settle
