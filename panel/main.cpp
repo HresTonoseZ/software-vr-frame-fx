@@ -3,12 +3,16 @@
 //   framefx-panel                         open the settings window
 //   framefx-panel --apply                 push saved settings into the layer and exit
 //   framefx-panel --snapshot out.png [n]  render page n to a PNG (no display needed)
+//   framefx <command>                     the JSON API (cli.cpp); `framefx` is a link
+//                                         to framefx-panel
 //
 // A normal X11 window: on the Steam Frame, start it from the "+" menu and it
 // becomes a panel with the system close and keyboard buttons.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,10 +20,12 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/file.h>
 #include <unistd.h>
 
 #include "apply.h"
+#include "cli.h"
 #include "framefx_shm.h"
 #include "gl_context.h"
 #include "haptics.h"
@@ -53,6 +59,29 @@ bool take_instance_lock() {
   static const int fd = open((runtime_dir() + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;  // fd stays open for the process lifetime
 }
+
+// For the API: is a window open right now? (Takes and drops the lock.)
+bool window_open() {
+  const int fd = open((runtime_dir() + "/panel.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd < 0) return false;
+  const bool free = flock(fd, LOCK_EX | LOCK_NB) == 0;
+  close(fd);
+  return !free;
+}
+
+std::string exe_dir() {
+  char buf[PATH_MAX];
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return ".";
+  buf[n] = 0;
+  std::string p(buf);
+  return p.substr(0, p.rfind('/'));
+}
+
+// SIGTERM / SIGINT / SIGHUP (pkill, logout, the updater) close the window like
+// its close button, so the layer is always put to sleep.
+std::atomic<bool> g_stop{false};
+void on_signal(int) { g_stop = true; }
 
 // The open window's X id, so a second launch can replace it.
 std::string window_file() { return runtime_dir() + "/panel.window"; }
@@ -161,7 +190,7 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
   GlContext gl;
   if (!gl.init(kWidth, kHeight)) return 1;
   UiFonts fonts = setup_imgui(kWidth, kHeight);
-  Panel panel(shm, fonts);
+  Panel panel(shm, fonts, exe_dir());
   panel.set_page(std::clamp(page, 0, Panel::page_count() - 1));
   gl.bind_target();
   for (int i = 0; i < 3; ++i) render(panel, kWidth, kHeight, 1.0f / 60.0f);  // let layout settle
@@ -178,11 +207,16 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
 
 int run_window(framefx::Shm* shm) {
   if (!take_instance_lock() && !replace_running_panel()) return 0;
+  struct sigaction sa {};
+  sa.sa_handler = on_signal;
+  sigaction(SIGTERM, &sa, nullptr);
+  sigaction(SIGINT, &sa, nullptr);
+  sigaction(SIGHUP, &sa, nullptr);
   X11Window win;
   if (!win.open(kWidth, kHeight, kTitle)) return 1;
   remember_window(win.id());
   UiFonts fonts = setup_imgui(win.width(), win.height());
-  Panel panel(shm, fonts);
+  Panel panel(shm, fonts, exe_dir());
 
   Haptics haptics([&win]() -> unsigned long {
     if (const unsigned long id = win.steam_app_id()) return id;
@@ -197,7 +231,7 @@ int run_window(framefx::Shm* shm) {
 
   int redraw_frames = 3;
   double last = now_s();
-  for (;;) {
+  while (!panel.wants_quit() && !g_stop) {
     bool input = false;
     if (!win.pump(ImGui::GetIO(), &input)) break;
     if (input) redraw_frames = 3;  // ImGui needs a few frames to settle after input
@@ -231,7 +265,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   int rc = 0;
-  if (argc >= 2 && std::strcmp(argv[1], "--apply") == 0) {
+  if (argc >= 2 && is_cli_command(argv[1])) {
+    rc = run_cli(argc, argv, shm, window_open());
+  } else if (argc >= 2 && std::strcmp(argv[1], "--apply") == 0) {
     framefx::StateApplier a;
     a.apply(shm, framefx::load_state_or_default(), true);
   } else if (argc >= 3 && std::strcmp(argv[1], "--snapshot") == 0) {

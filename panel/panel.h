@@ -2,7 +2,9 @@
 #pragma once
 
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "apply.h"
@@ -21,7 +23,8 @@ class Panel {
  public:
   enum class Feedback { Hover, Step, Edge };
 
-  Panel(framefx::Shm* shm, const UiFonts& fonts);
+  Panel(framefx::Shm* shm, const UiFonts& fonts, std::string exe_dir);
+  ~Panel();
 
   // Called for controller haptics: entering a control, slider steps, slider ends.
   void set_feedback(std::function<void(Feedback)> f) { feedback_ = std::move(f); }
@@ -32,6 +35,9 @@ class Panel {
   // Pushes pending changes to the layer and persists them. Call every tick.
   // Returns true if the panel should be redrawn (e.g. status changed).
   bool tick(double now_s);
+
+  // The window should close (after Uninstall).
+  bool wants_quit() const { return quit_; }
 
   // For snapshots: pick a page to render.
   void set_page(int page) { page_ = page; }
@@ -51,6 +57,8 @@ class Panel {
   void page_detail();
   void page_color();
   void page_tone();
+  void page_developers();
+  void page_about();
   void preset_grid(bool user);
   void preset_actions();
   void naming_dialog();
@@ -59,11 +67,16 @@ class Panel {
   bool slider_row(const char* label, const char* desc, float* v, const framefx::Range& r, const char* fmt,
                   ImU32 fill);
   bool nav_item(const char* label, bool selected, float width);
-  bool button(const char* label, bool primary, float width = 0);
+  bool button(const char* label, bool primary, float width = 0, bool danger = false);
   bool preset_card(const PresetEntry& e, bool selected, float width, float height);
   void page_title(const char* title, const char* subtitle = nullptr);
   void section(const char* title);
-  void note(const char* text);
+  void note(const char* text, ImU32 colour = 0);
+  void command_row(const char* cmd, const char* desc);
+  void code_block(const std::string& text);
+  void about_card(const char* name, const std::string& version_line);
+  // Steam-style scrolling: press on empty space and drag; flicks coast.
+  void drag_scroll();
   void toggle_switch(ImVec2 right_centre, bool on);
   // Bookkeeping after each interactive item: tracks the hovered control for haptics.
   bool interact(bool pressed);
@@ -82,6 +95,12 @@ class Panel {
   void delete_current();
   void ask_name(Naming what, const std::string& initial);
 
+  // Changes made through the API (framefx set ...) while the window is open.
+  void reload_state_if_changed();
+  long long state_mtime() const;
+  void check_update();
+  void start_update();
+
   void mark_colour();
   void mark_params();
   void toast(const std::string& text, double seconds = 3.0);
@@ -89,6 +108,8 @@ class Panel {
 
   framefx::Shm* shm_;
   UiFonts fonts_;
+  std::string exe_dir_;
+  bool quit_ = false;
   framefx::StateApplier applier_;
   framefx::RuntimeState state_;
   framefx::Preset loaded_;  // the preset file's settings, to detect edits
@@ -109,6 +130,23 @@ class Panel {
   double last_change_s_ = 0;
   double last_apply_s_ = 0;
   double confirm_delete_until_s_ = 0;
+  double confirm_uninstall_until_s_ = 0;
+  long long state_mtime_ = 0;  // of current.json as last written / read here
+  double last_state_check_s_ = 0;
+
+  bool dragging_ = false;
+  float scroll_vel_ = 0;
+
+  // Update check (`framefx update`, on a thread: it talks to GitHub).
+  struct UpdateInfo {
+    enum class State { Idle, Checking, Done } state = State::Idle;
+    bool ok = false, available = false;
+    std::string latest, error;
+  };
+  std::mutex upd_mu_;
+  UpdateInfo upd_;
+  std::thread upd_thread_;
+  bool upd_changed_ = false;
   std::string last_status_;
   std::string toast_;
   double toast_until_s_ = 0;

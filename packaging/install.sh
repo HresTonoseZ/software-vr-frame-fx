@@ -10,6 +10,7 @@
 #   ~/.local/share/framefx/                          program, settings (user/), logs (logs/)
 #   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json
 #   ~/.local/share/applications/framefx.desktop     launcher (Steam Frame "+" menu, app menu)
+#   ~/.local/bin/framefx                             the API command (link to framefx-panel)
 #   ~/Desktop/FrameFX.desktop                        desktop shortcut
 #   $XDG_RUNTIME_DIR/framefx/                        shared state in RAM, gone after reboot
 # No root, the read-only system partition is never touched.
@@ -25,6 +26,7 @@ RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx"
 APP_LAUNCHER="$DATA_HOME/applications/framefx.desktop"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 DESKTOP_LAUNCHER="$DESKTOP_DIR/FrameFX.desktop"
+CLI_LINK="$HOME/.local/bin/framefx"
 
 # Leftovers of older versions, cleaned on install and uninstall: the SteamVR
 # dashboard registration (until 0.4), settings outside the program folder
@@ -78,7 +80,12 @@ edit("steamvr.vrsettings", vrsettings)
 PY
 }
 
-stop_panel() { pkill -x framefx-panel 2>/dev/null || true; pkill -x framefx-overlay 2>/dev/null || true; }
+# SIGTERM: the window closes cleanly and puts the layer to sleep.
+stop_panel() {
+  pkill -x framefx-panel 2>/dev/null || true
+  pkill -x framefx-overlay 2>/dev/null || true
+  for _ in $(seq 1 30); do pgrep -x framefx-panel >/dev/null || break; sleep 0.1; done
+}
 
 # App menu entry (listed under "+" in the Steam Frame dashboard) and a desktop shortcut.
 write_launchers() {
@@ -107,6 +114,7 @@ uninstall() {
   local keep_settings="$1"
   stop_panel
   rm -f "$LAYER_JSON" "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
+  if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK")" = "$DATA/framefx-panel" ]; then rm -f "$CLI_LINK"; fi
   scrub_legacy_steamvr
   rm -rf "$RUNTIME" "$LEGACY_CONF" "$LEGACY_STATE"
   if [ "$keep_settings" = 1 ] && [ -d "$USER_DIR" ]; then
@@ -117,6 +125,7 @@ uninstall() {
     echo "FrameFX removed completely."
   fi
   echo "Restart SteamVR."
+  command -v notify-send >/dev/null && notify-send -i dialog-information "FrameFX" "FrameFX removed. Restart SteamVR." 2>/dev/null || true
 }
 
 case "${1:-}" in
@@ -145,7 +154,7 @@ esac
 if [ "$(uname -m)" != "aarch64" ]; then
   echo "Warning: this is not aarch64 ($(uname -m)). The package is built for the Steam Frame." >&2
 fi
-for f in framefx-panel libVkLayer_framefx.so VkLayer_framefx.json.in icon.png; do
+for f in framefx-panel libVkLayer_framefx.so VkLayer_framefx.json.in icon.png update.sh; do
   [ -f "$SRC/$f" ] || { echo "The package is missing $f" >&2; exit 1; }
 done
 
@@ -162,7 +171,7 @@ fi
 
 # Program files: replace everything except user/ and logs/.
 find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
-install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/probe.sh" "$DATA/"
+install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/probe.sh" "$SRC/update.sh" "$DATA/"
 install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/icon.png" "$DATA/"
 mkdir -p "$DATA/presets"
 install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
@@ -171,8 +180,11 @@ install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
 sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"
 rm -f "$LOGS/crashguard"
 write_launchers
+mkdir -p "$(dirname "$CLI_LINK")"
+ln -sfn "$DATA/framefx-panel" "$CLI_LINK"
 "$DATA/framefx-panel" --apply >/dev/null 2>&1 || true
 
 echo
 echo "FrameFX installed: $DATA"
-echo "Restart SteamVR, then open FrameFX from the + menu. Remove everything: bash $DATA/install.sh --uninstall"
+echo "Restart SteamVR, then open FrameFX from the + menu. API: $CLI_LINK help"
+echo "Remove everything: bash $DATA/install.sh --uninstall (or About > Uninstall)"

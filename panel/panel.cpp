@@ -2,11 +2,18 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <nlohmann/json.hpp>
+
+#include "cli.h"
 
 namespace fxp = framefx;
 namespace rng = framefx::ranges;
@@ -25,6 +32,7 @@ const ImU32 kAccent = IM_COL32(26, 159, 255, 255);
 const ImU32 kAccentHover = IM_COL32(64, 176, 255, 255);
 const ImU32 kAccentSoft = IM_COL32(26, 159, 255, 45);
 const ImU32 kDanger = IM_COL32(200, 60, 55, 255);
+const ImU32 kDangerHover = IM_COL32(220, 80, 75, 255);
 const ImU32 kText = IM_COL32(222, 224, 226, 255);
 const ImU32 kDim = IM_COL32(128, 135, 145, 255);
 const ImU32 kLine = IM_COL32(255, 255, 255, 12);
@@ -38,7 +46,17 @@ const ImU32 kMagenta = IM_COL32(200, 110, 220, 255);
 // Width of the slider column; shrinks with narrow windows.
 float control_width(float row_width) { return std::min(600.0f, row_width * 0.55f); }
 
-const char* const kPages[] = {"Home", "Sharpness and detail", "Colour", "Levels and tones"};
+const char* const kPages[] = {"Home", "Sharpness and detail", "Colour", "Levels and tones", "Developers", "About"};
+
+std::string short_sha(const std::string& s) { return s.size() > 7 ? s.substr(0, 7) : s; }
+
+// Floats rounded to 4 decimals for display (as the API prints them).
+void tidy(nlohmann::json& j) {
+  if (j.is_number_float())
+    j = std::round(j.get<double>() * 1e4) / 1e4;
+  else if (j.is_structured())
+    for (nlohmann::json& c : j) tidy(c);
+}
 
 ImVec2 text_size(ImFont* f, const char* s, float wrap = 0.0f) { return f->CalcTextSizeA(f->FontSize, FLT_MAX, wrap, s); }
 
@@ -103,7 +121,9 @@ std::string trim(const std::string& s) {
 
 int Panel::page_count() { return int(sizeof(kPages) / sizeof(kPages[0])); }
 
-Panel::Panel(fxp::Shm* shm, const UiFonts& fonts) : shm_(shm), fonts_(fonts) {
+Panel::Panel(fxp::Shm* shm, const UiFonts& fonts, std::string exe_dir)
+    : shm_(shm), fonts_(fonts), exe_dir_(std::move(exe_dir)) {
+  state_mtime_ = state_mtime();
   state_ = fxp::load_state_or_default();
   loaded_ = state_.preset;
   std::string text;
@@ -114,6 +134,68 @@ Panel::Panel(fxp::Shm* shm, const UiFonts& fonts) : shm_(shm), fonts_(fonts) {
   else
     state_.preset_file.clear();  // the file is gone: nothing to compare against
   reload_presets();
+}
+
+Panel::~Panel() {
+  if (upd_thread_.joinable()) upd_thread_.join();
+}
+
+// ------------------------------------------------------------ api, update --
+
+long long Panel::state_mtime() const {
+  struct stat st;
+  if (stat(fxp::state_file().c_str(), &st) != 0) return 0;
+  return (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+}
+
+void Panel::reload_state_if_changed() {
+  const long long m = state_mtime();
+  if (m == state_mtime_ || m == 0) return;
+  state_mtime_ = m;
+  fxp::RuntimeState s;
+  std::string text;
+  if (!fxp::read_text_file(fxp::state_file(), text) || !fxp::state_from_json(text, s, nullptr)) return;
+  state_ = s;
+  loaded_ = s.preset;
+  fxp::Preset p;
+  if (!s.preset_file.empty() && fxp::read_text_file(s.preset_file, text) && fxp::preset_from_json(text, p, nullptr))
+    loaded_ = p;
+  save_pending_ = false;  // the file already holds it
+  colour_dirty_ = params_dirty_ = true;
+  reload_presets();
+}
+
+void Panel::check_update() {
+  {
+    std::lock_guard<std::mutex> l(upd_mu_);
+    if (upd_.state == UpdateInfo::State::Checking) return;
+    upd_.state = UpdateInfo::State::Checking;
+  }
+  if (upd_thread_.joinable()) upd_thread_.join();
+  upd_thread_ = std::thread([this] {
+    std::string out;
+    const std::string cmd = "'" + exe_dir_ + "/framefx-panel' update 2>/dev/null";
+    if (FILE* p = popen(cmd.c_str(), "r")) {
+      char buf[1024];
+      size_t n;
+      while ((n = std::fread(buf, 1, sizeof(buf), p)) > 0) out.append(buf, n);
+      pclose(p);
+    }
+    const nlohmann::json j = nlohmann::json::parse(out, nullptr, false);
+    std::lock_guard<std::mutex> l(upd_mu_);
+    upd_.state = UpdateInfo::State::Done;
+    upd_.ok = j.is_object() && j.value("ok", false);
+    upd_.available = j.is_object() && j.value("available", false);
+    upd_.latest = j.is_object() ? j.value("latest", std::string()) : "";
+    upd_.error = j.is_object() ? j.value("error", std::string()) : "No answer from the updater";
+    upd_changed_ = true;
+  });
+}
+
+// The updater closes this window, installs and opens it again.
+void Panel::start_update() {
+  const std::string cmd = "setsid '" + exe_dir_ + "/framefx-panel' update --install >/dev/null 2>&1 < /dev/null &";
+  toast(std::system(cmd.c_str()) == 0 ? "Updating... FrameFX will reopen" : "Could not start the update", 10.0);
 }
 
 // ---------------------------------------------------------------- presets --
@@ -390,7 +472,7 @@ bool Panel::nav_item(const char* label, bool selected, float width) {
   return clicked;
 }
 
-bool Panel::button(const char* label, bool primary, float width) {
+bool Panel::button(const char* label, bool primary, float width, bool danger) {
   ImGui::PushID(label);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -398,7 +480,10 @@ bool Panel::button(const char* label, bool primary, float width) {
   const float w = width > 0 ? width : ts.x + 64, h = 60.0f;
   const bool clicked = interact(ImGui::InvisibleButton("##btn", ImVec2(w, h)));
   const bool hover = ImGui::IsItemHovered();
-  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), primary ? (hover ? kAccentHover : kAccent) : (hover ? kButtonHover : kButton), 6);
+  const ImU32 bg = danger ? (hover ? kDangerHover : kDanger)
+                   : primary ? (hover ? kAccentHover : kAccent)
+                             : (hover ? kButtonHover : kButton);
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, 6);
   draw_text(dl, fonts_.bold, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, label);
   ImGui::PopID();
   return clicked;
@@ -442,11 +527,74 @@ void Panel::section(const char* title) {
   advance_to(p.x, p.y + 34 + fonts_.bold->FontSize + 14);
 }
 
-void Panel::note(const char* text) {
+void Panel::note(const char* text, ImU32 colour) {
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float wrap = ImGui::GetContentRegionAvail().x;
-  draw_text(ImGui::GetWindowDrawList(), fonts_.small, p, kDim, text, wrap);
+  draw_text(ImGui::GetWindowDrawList(), fonts_.small, p, colour ? colour : kDim, text, wrap);
   advance_to(p.x, p.y + text_size(fonts_.small, text, wrap).y + 20);
+}
+
+void Panel::command_row(const char* cmd, const char* desc) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float w = ImGui::GetContentRegionAvail().x;
+  const float h = 16.0f + fonts_.bold->FontSize + 6.0f + fonts_.small->FontSize + 18.0f;
+  draw_text(dl, fonts_.bold, ImVec2(p.x, p.y + 16), kAccent, cmd);
+  draw_text(dl, fonts_.small, ImVec2(p.x, p.y + 22 + fonts_.bold->FontSize), kDim, desc, w);
+  dl->AddLine(ImVec2(p.x, p.y + h - 0.5f), ImVec2(p.x + w, p.y + h - 0.5f), kLine, 1.0f);
+  advance_to(p.x, p.y + h);
+}
+
+void Panel::code_block(const std::string& text) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float w = ImGui::GetContentRegionAvail().x;
+  const ImVec2 ts = text_size(fonts_.small, text.c_str(), w - 48);
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + ts.y + 44), kCard, 8);
+  draw_text(dl, fonts_.small, ImVec2(p.x + 24, p.y + 22), kText, text.c_str(), w - 48);
+  advance_to(p.x, p.y + ts.y + 44 + 20);
+}
+
+void Panel::about_card(const char* name, const std::string& version_line) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float w = ImGui::GetContentRegionAvail().x;
+  const float h = 28 + fonts_.bold->FontSize + 8 + 2 * (fonts_.small->FontSize + 6) + 22;
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kCard, 8);
+  float y = p.y + 28;
+  draw_text(dl, fonts_.bold, ImVec2(p.x + 28, y), IM_COL32_WHITE, name);
+  y += fonts_.bold->FontSize + 8;
+  draw_text(dl, fonts_.small, ImVec2(p.x + 28, y), kDim, version_line.c_str());
+  y += fonts_.small->FontSize + 6;
+  draw_text(dl, fonts_.small, ImVec2(p.x + 28, y), kDim, "Developer: hrestonosez");
+  advance_to(p.x, p.y + h + 4);
+}
+
+// Steam-style scrolling: press on empty space and drag up or down; a flick
+// keeps coasting. Call inside the scrolling child, after its items.
+void Panel::drag_scroll() {
+  ImGuiIO& io = ImGui::GetIO();
+  const float dt = std::max(io.DeltaTime, 1e-3f);
+  if (ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered()) {
+    dragging_ = true;
+    scroll_vel_ = 0;
+  }
+  if (dragging_) {
+    if (ImGui::IsMouseDown(0)) {
+      const float dy = io.MouseDelta.y;
+      ImGui::SetScrollY(ImGui::GetScrollY() - dy);
+      scroll_vel_ = 0.6f * scroll_vel_ + 0.4f * (-dy / dt);
+    } else {
+      dragging_ = false;
+    }
+  } else if (std::fabs(scroll_vel_) > 30.0f) {
+    const float y = ImGui::GetScrollY() + scroll_vel_ * dt;
+    ImGui::SetScrollY(y);
+    scroll_vel_ *= std::exp(-dt * 5.0f);
+    if (y <= 0.0f || y >= ImGui::GetScrollMaxY()) scroll_vel_ = 0;
+  } else {
+    scroll_vel_ = 0;
+  }
 }
 
 // ----------------------------------------------------------------- pages --
@@ -612,6 +760,72 @@ void Panel::page_tone() {
   }
 }
 
+void Panel::page_developers() {
+  page_title("Developers", "Control FrameFX from your own apps and scripts. Every command prints one JSON object.");
+  section("Commands");
+  command_row("framefx status", "State, layer and current settings");
+  command_row("framefx enable · disable · toggle", "Processing on or off");
+  command_row("framefx presets · preset vivid", "List presets / load one by id or name");
+  command_row("framefx get · set sharpen.strength 1.2", "Read the settings / change one (keys as in framefx get)");
+  command_row("framefx set tone.gain 1,1,1.1", "Three values for lift, gamma and gain (red, green, blue)");
+  command_row("framefx reset", "Back to the Neutral preset");
+  command_row("framefx update [--install]", "Check GitHub for a newer build, or install it");
+  ImGui::Dummy(ImVec2(1, 16));
+  note("Path: ~/.local/bin/framefx. Exit code 0 on success, 1 on error (see \"error\"), 2 on bad usage. "
+       "Add --pretty for indented JSON. Processing runs while this window is open; changes show up here at once.");
+  section("Current settings");
+  nlohmann::json j = nlohmann::json::parse(fxp::state_to_json(state_));
+  tidy(j);
+  code_block(j.dump(2));
+}
+
+void Panel::page_about() {
+  page_title("About");
+  const std::string commit = short_sha(kFrameFxCommit);
+  about_card("FrameFX", std::string("Version ") + kFrameFxVersion + (commit.empty() ? "" : " · build " + commit));
+
+  UpdateInfo u;
+  {
+    std::lock_guard<std::mutex> l(upd_mu_);
+    u = upd_;
+  }
+  section("Updates");
+  const bool checking = u.state == UpdateInfo::State::Checking;
+  std::string text = "Get the newest build from GitHub.";
+  ImU32 colour = 0;
+  if (checking)
+    text = "Checking GitHub...";
+  else if (u.state == UpdateInfo::State::Done && !u.ok)
+    text = u.error, colour = kWarn;
+  else if (u.state == UpdateInfo::State::Done && u.available)
+    text = "A new build is available: " + short_sha(u.latest), colour = kGreen;
+  else if (u.state == UpdateInfo::State::Done)
+    text = "You have the newest build.";
+  note(text.c_str(), colour);
+  if (u.state == UpdateInfo::State::Done && u.ok && u.available) {
+    if (button("Update now", true)) start_update();
+  } else if (button(checking ? "Checking..." : "Check for updates", false) && !checking) {
+    check_update();
+  }
+
+  section("Uninstall");
+  note("Removes FrameFX and its settings from the headset. Restart SteamVR afterwards.");
+  if (now_s_ < confirm_uninstall_until_s_) {
+    if (button("Confirm uninstall", false, 0, true)) {
+      const std::string cmd = "setsid bash '" + exe_dir_ + "/install.sh' --uninstall >/dev/null 2>&1 < /dev/null &";
+      if (std::system(cmd.c_str()) == 0)
+        quit_ = true;
+      else
+        toast("Could not start the uninstaller");
+      confirm_uninstall_until_s_ = 0;
+    }
+    ImGui::SameLine(0, 16);
+    if (button("Cancel", false)) confirm_uninstall_until_s_ = 0;
+  } else if (button("Uninstall", false)) {
+    confirm_uninstall_until_s_ = now_s_ + 5.0;
+  }
+}
+
 void Panel::draw() {
   ImGuiIO& io = ImGui::GetIO();
   hovered_now_ = 0;
@@ -636,9 +850,12 @@ void Panel::draw() {
     case 0: page_home(); break;
     case 1: page_detail(); break;
     case 2: page_color(); break;
-    default: page_tone(); break;
+    case 3: page_tone(); break;
+    case 4: page_developers(); break;
+    default: page_about(); break;
   }
   ImGui::Dummy(ImVec2(1, 40));
+  drag_scroll();
   ImGui::EndChild();
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();
@@ -672,7 +889,19 @@ bool Panel::interact(bool pressed) {
 
 bool Panel::tick(double now_s) {
   now_s_ = now_s;
-  bool redraw = false;
+  bool redraw = dragging_ || scroll_vel_ != 0.0f;  // keep coasting
+
+  // Picks up changes made through the API (unless the user is editing here).
+  if (now_s - last_state_check_s_ >= 0.25 && !save_pending_ && !ImGui::IsAnyItemActive()) {
+    last_state_check_s_ = now_s;
+    const long long before = state_mtime_;
+    reload_state_if_changed();
+    if (state_mtime_ != before) redraw = true;
+  }
+  {
+    std::lock_guard<std::mutex> l(upd_mu_);
+    if (upd_changed_) upd_changed_ = false, redraw = true;
+  }
 
   // The LUT bake is ~36k evaluations; cap it at 30 Hz while dragging.
   if (colour_dirty_ && now_s - last_apply_s_ >= 1.0 / 30.0) {
@@ -688,7 +917,10 @@ bool Panel::tick(double now_s) {
 
   if (save_pending_ && now_s - last_change_s_ > 1.0) {
     fxp::make_dirs(fxp::config_dir());
-    if (fxp::write_text_file_atomic(fxp::state_file(), fxp::state_to_json(state_))) save_pending_ = false;
+    if (fxp::write_text_file_atomic(fxp::state_file(), fxp::state_to_json(state_))) {
+      save_pending_ = false;
+      state_mtime_ = state_mtime();  // our own write, not an API change
+    }
   }
 
   bool ok = false;
@@ -699,6 +931,10 @@ bool Panel::tick(double now_s) {
   }
   if (!toast_.empty() && now_s >= toast_until_s_) {
     toast_.clear();
+    redraw = true;
+  }
+  if (confirm_uninstall_until_s_ > 0 && now_s >= confirm_uninstall_until_s_) {
+    confirm_uninstall_until_s_ = 0;
     redraw = true;
   }
   if (confirm_delete_until_s_ > 0 && now_s >= confirm_delete_until_s_) {

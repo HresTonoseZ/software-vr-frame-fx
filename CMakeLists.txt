@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(framefx VERSION 0.3.0 LANGUAGES C CXX)
+project(framefx VERSION 0.4.0 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
 option(FRAMEFX_BUILD_PANEL "Build the settings panel" ON)
@@ -90,6 +90,7 @@ if(FRAMEFX_BUILD_PANEL)
 
   add_executable(framefx-panel
     panel/main.cpp
+    panel/cli.cpp
     panel/panel.cpp
     panel/x11_window.cpp
     panel/gl_context.cpp
@@ -105,6 +106,11 @@ if(FRAMEFX_BUILD_PANEL)
     ${openvr_SOURCE_DIR}/headers)
   # EGL_NO_X11: keep Xlib's macros out of every file that includes EGL.
   target_compile_definitions(framefx-panel PRIVATE IMGUI_IMPL_OPENGL_ES3 EGL_NO_X11)
+  # Version, source commit and GitHub repository (set by CI): About page and `framefx update`.
+  set(FRAMEFX_COMMIT "$ENV{GITHUB_SHA}" CACHE STRING "source commit of this build")
+  set(FRAMEFX_REPO "$ENV{GITHUB_REPOSITORY}" CACHE STRING "owner/name of the GitHub repository")
+  target_compile_definitions(framefx-panel PRIVATE FRAMEFX_VERSION="${PROJECT_VERSION}"
+    FRAMEFX_COMMIT="${FRAMEFX_COMMIT}" FRAMEFX_REPO="${FRAMEFX_REPO}")
   target_link_libraries(framefx-panel PRIVATE framefx_core ${X11_LIBRARIES} ${EGL_LIB} ${GLES_LIB} ${CMAKE_DL_LIBS})
   target_link_options(framefx-panel PRIVATE -static-libstdc++ -static-libgcc)
 
@@ -112,7 +118,7 @@ if(FRAMEFX_BUILD_PANEL)
   install(FILES panel/icon.png DESTINATION .)
 endif()
 install(DIRECTORY presets/ DESTINATION presets FILES_MATCHING PATTERN "*.json")
-install(PROGRAMS packaging/install.sh packaging/probe.sh DESTINATION .)
+install(PROGRAMS packaging/install.sh packaging/probe.sh packaging/update.sh DESTINATION .)
 
 # --------------------------------------------------------------- tests --
 if(FRAMEFX_BUILD_TESTS)

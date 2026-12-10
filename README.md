@@ -12,6 +12,8 @@ and a Steam-style settings window.
   vibrance, white balance, blue light filter, levels, lift/gamma/gain
 - 12 built-in presets, plus your own: save, rename, overwrite, delete
 - About 1 ms of GPU per frame, inside the compositor's own submit (no judder)
+- JSON API for other programs (`framefx ...`), update from GitHub and uninstall on the **About** page
+- Drag to scroll, like Steam; the same look as FrameAwake
 - No root; uninstall leaves nothing behind
 
 ## Install
@@ -24,7 +26,30 @@ Processing runs only while FrameFX runs. Closing it (window bar or **Close** on 
 dock icon) quits it. When FrameFX is closed or Processing is off, the layer sleeps:
 it leaves the compositor's images alone and does no work at all.
 
-To remove it, run **`Uninstall.bat`**: it deletes every file FrameFX created.
+To remove it: **About → Uninstall** in the window, or **`Uninstall.bat`** on the PC. Either deletes every file
+FrameFX created.
+
+**Update** from the headset: About → Check for updates. It reads the `builds` branch, so the headset needs read
+access to this repository (a public repository, or git credentials on the headset).
+
+## API
+
+```bash
+framefx status                       # state, layer and current settings
+framefx enable | disable | toggle    # Processing on / off
+framefx presets                      # built-in and saved presets
+framefx preset vivid                 # load one by id or name
+framefx get                          # current settings
+framefx set sharpen.strength 1.2     # change one (keys as in `framefx get`)
+framefx set tone.gain 1,1,1.1        # lift / gamma / gain take one or three values
+framefx reset                        # back to Neutral
+framefx update [--install]           # check GitHub for a newer build / install it
+```
+
+The command is `~/.local/bin/framefx`. Every command prints one JSON object (`--pretty` to indent); errors print
+`{"ok":false,"error":"..."}` with exit code 1, bad usage exits 2. Commands change
+`~/.local/share/framefx/user/current.json`; an open FrameFX window picks the change up at once. Processing runs
+while the window is open.
 
 ## How it works
 
