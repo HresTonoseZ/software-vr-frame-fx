@@ -734,7 +734,7 @@ void Panel::page_home() {
 
   section("Startup");
   if (switch_row("Start with the headset",
-                 "Your settings come back every time SteamVR starts and stay active with this window closed.",
+                 "Opens this window with your settings every time the headset starts. Settings stay active even after you close it.",
                  autostart_)) {
     std::string err;
     if (set_autostart(!autostart_, &err)) {

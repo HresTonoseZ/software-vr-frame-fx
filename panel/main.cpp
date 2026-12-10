@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -279,6 +280,7 @@ int run_service(framefx::Shm* shm) {
   sigaction(SIGTERM, &sa, nullptr);
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGHUP, &sa, nullptr);
+  std::thread([] { autostart::open_window("framefx", exe_dir() + "/framefx-panel"); }).detach();
   framefx::StateApplier applier;
   long long applied = -1;
   bool had_window = true;

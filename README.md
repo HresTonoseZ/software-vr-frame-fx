@@ -17,7 +17,7 @@ FrameFX post-processes everything the Steam Frame shows: games, the Steam UI, pa
 - Levels, and lift / gamma / gain.
 - 12 built-in presets; save, rename and delete your own.
 - A Steam-style window with large controls and controller haptics. Open it from the **+** menu.
-- **Start with the headset**: your settings come back every time SteamVR starts.
+- **Start with the headset**: the window opens with your settings every time the headset starts.
 - All settings are remembered between restarts.
 - A JSON API, so other apps and scripts can control FrameFX.
 - Update and uninstall from the window. No root, and uninstalling leaves nothing behind.
@@ -75,7 +75,7 @@ submit: debanding, then CAS sharpening, then a 3D LUT, then dithering. Colour co
 the CPU. The window (`framefx-panel`) talks to the layer through shared memory.
 
 Processing runs while the window is open. **Start with the headset** adds a systemd user service that is bound to
-`steamvr.service`, so processing runs whenever SteamVR runs, even with the window closed. Otherwise the layer
+`steamvr.service`. It opens the window when the headset starts and keeps processing whenever SteamVR runs, even with the window closed. Otherwise the layer
 sleeps: it does no work at all.
 
 **Kill switch:** `bash ~/.local/share/framefx/install.sh --disable`.

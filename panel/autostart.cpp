@@ -3,6 +3,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -90,6 +92,50 @@ bool lock_held(const std::string& app, const char* name) {
   const bool free = flock(fd, LOCK_EX | LOCK_NB) == 0;
   close(fd);  // drops the lock if we took it
   return !free;
+}
+
+namespace {
+
+// DISPLAY / XAUTHORITY of the running Steam client: windows opened with them
+// show up on the headset like apps started from the "+" menu.
+std::string steam_env() {
+  std::string out;
+  FILE* p = popen("pgrep -n -x steam", "r");
+  if (!p) return out;
+  char pid[32] = {};
+  const bool got = std::fgets(pid, sizeof(pid), p) != nullptr;
+  pclose(p);
+  if (!got) return out;
+  std::string path = "/proc/" + std::string(pid);
+  while (!path.empty() && (path.back() == '\n' || path.back() == ' ')) path.pop_back();
+  std::ifstream f(path + "/environ", std::ios::binary);
+  std::string var;
+  while (std::getline(f, var, '\0')) {
+    if (var.rfind("DISPLAY=", 0) == 0 || var.rfind("XAUTHORITY=", 0) == 0) {
+      if (var.find('\'') != std::string::npos) continue;
+      out += " '--setenv=" + var + "'";
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+void open_window(const std::string& app, const std::string& exe) {
+  sleep(5);  // let the dashboard come up first
+  for (int attempt = 0; attempt < 24; ++attempt) {
+    if (lock_held(app, "panel.lock")) return;
+    const std::string env = steam_env();
+    if (env.find("DISPLAY=") != std::string::npos) {
+      sh("systemd-run --user --collect --quiet" + env + " '" + exe + "'");
+      for (int i = 0; i < 20; ++i) {  // up to 5 s for the window to come up
+        usleep(250 * 1000);
+        if (lock_held(app, "panel.lock")) return;
+      }
+    } else {
+      sleep(5);  // Steam not running yet
+    }
+  }
 }
 
 bool take_lock(const std::string& app, const char* name) {

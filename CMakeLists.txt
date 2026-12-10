@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(framefx VERSION 0.6.0 LANGUAGES C CXX)
+project(framefx VERSION 0.6.1 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
 option(FRAMEFX_BUILD_PANEL "Build the settings panel" ON)

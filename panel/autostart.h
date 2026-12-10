@@ -20,4 +20,10 @@ bool lock_held(const std::string& app, const char* name);  // e.g. "service.lock
 // Takes a lock for the life of the process. False if someone else holds it.
 bool take_lock(const std::string& app, const char* name);
 
+// Opens the app's window on the headset's desktop (as the "+" menu would), in
+// its own systemd scope so that stopping the service does not close it. Waits
+// for the session to be ready; returns once the window is open or after about
+// two minutes. Does nothing if the window is already open.
+void open_window(const std::string& app, const std::string& exe);
+
 }  // namespace autostart
