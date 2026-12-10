@@ -18,6 +18,16 @@ and a Steam-style settings window.
 
 ## Install
 
+**Simplest:** on the headset, in Desktop Mode, open **Konsole** and run
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-post-processing/main/packaging/get.sh | bash
+```
+
+then restart SteamVR and open **FrameFX** from the **+** menu.
+
+**From a PC:**
+
 1. Headset: **Settings → System → Developer Mode**, set a password, enable SSH.
 2. PC: double-click **`Install.bat`** and enter the headset address (Enter = `frame.local`).
 3. Restart SteamVR and open **FrameFX** from the **+** menu: it opens as a normal window (close and keyboard buttons on its bar).

@@ -566,7 +566,7 @@ void Panel::about_card(const char* name, const std::string& version_line) {
   y += fonts_.bold->FontSize + 8;
   draw_text(dl, fonts_.small, ImVec2(p.x + 28, y), kDim, version_line.c_str());
   y += fonts_.small->FontSize + 6;
-  draw_text(dl, fonts_.small, ImVec2(p.x + 28, y), kDim, "Developer: hrestonosez");
+  draw_text(dl, fonts_.small, ImVec2(p.x + 28, y), kDim, "Developer: HresTonoseZ");
   advance_to(p.x, p.y + h + 4);
 }
 
