@@ -120,6 +120,12 @@ class Panel {
   std::string exe_dir_;
   bool quit_ = false;
   bool autostart_ = false;
+  double autostart_tap_until_s_ = 0;
+  double autostart_check_s_ = 0;
+  std::thread autostart_thread_;
+  bool autostart_busy_ = false;     // guarded by upd_mu_
+  std::string autostart_error_;     // guarded by upd_mu_
+  void set_autostart_async(bool on);
   int saved_page_ = -1;
   void save_ui();  // remembers the open page
   bool preview_ = false;

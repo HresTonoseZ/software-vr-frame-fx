@@ -160,6 +160,30 @@ void Panel::save_now() {
 
 Panel::~Panel() {
   if (upd_thread_.joinable()) upd_thread_.join();
+  if (autostart_thread_.joinable()) autostart_thread_.join();
+}
+
+// The switch moves at once; systemctl runs in the background (about a second),
+// so the window never freezes and a second tap cannot undo the first.
+void Panel::set_autostart_async(bool on) {
+  if (now_s_ < autostart_tap_until_s_) return;
+  {
+    std::lock_guard<std::mutex> l(upd_mu_);
+    if (autostart_busy_) return;
+    autostart_busy_ = true;
+  }
+  autostart_tap_until_s_ = now_s_ + 1.0;
+  autostart_ = on;
+  toast(on ? "Opens with the headset, with your settings" : "Opens only when you start it");
+  if (autostart_thread_.joinable()) autostart_thread_.join();
+  autostart_thread_ = std::thread([this, on] {
+    std::string err;
+    const bool ok = set_autostart(on, &err);
+    std::lock_guard<std::mutex> l(upd_mu_);
+    if (!ok) autostart_error_ = err.empty() ? "could not change Start with the headset" : err;
+    autostart_busy_ = false;
+    upd_changed_ = true;
+  });
 }
 
 // ------------------------------------------------------------ api, update --
@@ -724,15 +748,8 @@ void Panel::page_home() {
   page_title("Home");
   if (switch_row("Start with the headset",
                  "Opens this window with your settings every time the headset starts. Closing it turns it off.",
-                 autostart_)) {
-    std::string err;
-    if (set_autostart(!autostart_, &err)) {
-      autostart_ = !autostart_;
-      toast(autostart_ ? "Opens with the headset, with your settings" : "Opens only when you start it");
-    } else {
-      toast("Error: " + err, 5.0);
-    }
-  }
+                 autostart_))
+    set_autostart_async(!autostart_);
   section("Built-in presets");
   preset_grid(false);
 
@@ -952,6 +969,16 @@ bool Panel::tick(double now_s) {
   {
     std::lock_guard<std::mutex> l(upd_mu_);
     if (upd_changed_) upd_changed_ = false, redraw = true;
+    if (!autostart_error_.empty()) {
+      toast("Error: " + autostart_error_, 5.0);
+      autostart_error_.clear();
+    }
+    // Follow the real setting (also changes made through the API).
+    if (!autostart_busy_ && now_s >= autostart_tap_until_s_ && now_s - autostart_check_s_ >= 1.0) {
+      autostart_check_s_ = now_s;
+      const bool real = autostart::enabled("framefx");
+      if (real != autostart_) autostart_ = real, redraw = true;
+    }
   }
 
   // The LUT bake is ~36k evaluations; cap it at 30 Hz while dragging.
