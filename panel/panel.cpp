@@ -722,6 +722,17 @@ void Panel::preset_actions() {
 
 void Panel::page_home() {
   page_title("Home");
+  if (switch_row("Start with the headset",
+                 "Opens this window with your settings every time the headset starts. Closing it turns it off.",
+                 autostart_)) {
+    std::string err;
+    if (set_autostart(!autostart_, &err)) {
+      autostart_ = !autostart_;
+      toast(autostart_ ? "Opens with the headset, with your settings" : "Opens only when you start it");
+    } else {
+      toast("Error: " + err, 5.0);
+    }
+  }
   section("Built-in presets");
   preset_grid(false);
 
@@ -731,19 +742,6 @@ void Panel::page_home() {
   else
     preset_grid(true);
   preset_actions();
-
-  section("Startup");
-  if (switch_row("Start with the headset",
-                 "Opens this window with your settings every time the headset starts. Settings stay active even after you close it.",
-                 autostart_)) {
-    std::string err;
-    if (set_autostart(!autostart_, &err)) {
-      autostart_ = !autostart_;
-      toast(autostart_ ? "Starts with the headset and keeps your settings" : "Works only while this window is open");
-    } else {
-      toast("Error: " + err, 5.0);
-    }
-  }
 }
 
 void Panel::page_detail() {

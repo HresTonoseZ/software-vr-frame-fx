@@ -26,4 +26,8 @@ bool take_lock(const std::string& app, const char* name);
 // two minutes. Does nothing if the window is already open.
 void open_window(const std::string& app, const std::string& exe);
 
+// Stops the running autostart service and waits for it (the window was closed:
+// the app turns off until the next start). Autostart itself stays on.
+void stop_service(const std::string& app);
+
 }  // namespace autostart

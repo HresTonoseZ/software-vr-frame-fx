@@ -255,8 +255,10 @@ int run_window(framefx::Shm* shm) {
   }
 
   panel.save_now();  // a change made just before closing is kept
-  // FrameFX quit: the layer goes to sleep, unless "Start with the headset" keeps it running.
-  if (!autostart::lock_held("framefx", "service.lock")) shm->processing_wanted.store(0, std::memory_order_release);
+  // FrameFX closed: off until the next start (autostart only opens the window),
+  // and the layer goes to sleep.
+  autostart::stop_service("framefx");
+  shm->processing_wanted.store(0, std::memory_order_release);
   unlink(window_file().c_str());
   ImGui_ImplOpenGL3_Shutdown();
   ImGui::DestroyContext();

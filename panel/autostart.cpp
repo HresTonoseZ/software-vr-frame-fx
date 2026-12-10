@@ -138,6 +138,10 @@ void open_window(const std::string& app, const std::string& exe) {
   }
 }
 
+void stop_service(const std::string& app) {
+  if (lock_held(app, "service.lock")) sh("systemctl --user stop " + unit_name(app));
+}
+
 bool take_lock(const std::string& app, const char* name) {
   const int fd = open((runtime_dir(app) + "/" + name).c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) return false;

@@ -75,7 +75,8 @@ submit: debanding, then CAS sharpening, then a 3D LUT, then dithering. Colour co
 the CPU. The window (`framefx-panel`) talks to the layer through shared memory.
 
 Processing runs while the window is open. **Start with the headset** adds a systemd user service that is bound to
-`steamvr.service`. It opens the window when the headset starts and keeps processing whenever SteamVR runs, even with the window closed. Otherwise the layer
+`steamvr.service`: it opens the window with your settings when the headset starts. Closing the window stops
+processing until the next start; the layer
 sleeps: it does no work at all.
 
 **Kill switch:** `bash ~/.local/share/framefx/install.sh --disable`.
