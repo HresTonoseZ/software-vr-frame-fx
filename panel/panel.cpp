@@ -821,7 +821,7 @@ void Panel::page_developers() {
   command_row("framefx set tone.gain 1,1,1.1", "Three values for lift, gamma and gain (red, green, blue)");
   command_row("framefx reset", "Back to the Neutral preset");
   command_row("framefx autostart on · off", "Start with the headset: settings stay active while SteamVR runs");
-  command_row("framefx update [--install]", "Check GitHub for a newer build, or install it");
+  command_row("framefx update [--install]", "Check GitHub releases for a newer version, or install it");
   ImGui::Dummy(ImVec2(1, 16));
   note("Path: ~/.local/bin/framefx. Exit code 0 on success, 1 on error (see \"error\"), 2 on bad usage. "
        "Add --pretty for indented JSON. Processing runs while this window is open; changes show up here at once.");
@@ -843,16 +843,16 @@ void Panel::page_about() {
   }
   section("Updates");
   const bool checking = u.state == UpdateInfo::State::Checking;
-  std::string text = "Get the newest build from GitHub.";
+  std::string text = "Get the newest release from GitHub.";
   ImU32 colour = 0;
   if (checking)
     text = "Checking GitHub...";
   else if (u.state == UpdateInfo::State::Done && !u.ok)
     text = u.error, colour = kWarn;
   else if (u.state == UpdateInfo::State::Done && u.available)
-    text = "A new build is available: " + short_sha(u.latest), colour = kGreen;
+    text = "A new version is available: " + u.latest, colour = kGreen;
   else if (u.state == UpdateInfo::State::Done)
-    text = "You have the newest build.";
+    text = "You have the newest version.";
   note(text.c_str(), colour);
   if (u.state == UpdateInfo::State::Done && u.ok && u.available) {
     if (button("Update now", true)) start_update();

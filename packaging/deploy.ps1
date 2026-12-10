@@ -3,7 +3,7 @@
   Installs or removes FrameFX on the Steam Frame over SSH (used by Install.bat / Uninstall.bat).
 
 .DESCRIPTION
-  Install: takes the newest package (from the `builds` branch via git, or dist\),
+  Install: takes the newest package (the latest GitHub release, or dist\),
   streams it to the headset over ONE ssh connection (so a password is asked at
   most once), unpacks it in /tmp, runs install.sh and deletes the temporary files.
 
@@ -46,40 +46,24 @@ function Invoke-Remote([string]$Command, [string]$StdinFile = '', [switch]$Tty) 
   return $p.ExitCode
 }
 
-function Find-Git {
-  $g = Get-Command git -ErrorAction SilentlyContinue
-  if ($g) { return $g.Source }
-  $desk = Get-ChildItem "$env:LOCALAPPDATA\GitHubDesktop\app-*\resources\app\git\cmd\git.exe" -ErrorAction SilentlyContinue |
-    Sort-Object FullName -Descending | Select-Object -First 1
-  if ($desk) { return $desk.FullName }
-  return $null
-}
-
-# Newest package: the `builds` branch (CI output) if git can reach it, else dist\.
+# Newest package: the latest GitHub release, else a local build in dist\.
 function Get-Package {
   $dist = Join-Path $root 'dist'
   $out = Join-Path $dist 'framefx-aarch64.tar.gz'
-  $git = Find-Git
-  if ($git -and (Test-Path (Join-Path $root '.git'))) {
-    Write-Host "Fetching the latest build..."
-    & $git -C $root fetch -q origin builds 2>$null
-    if ($LASTEXITCODE -eq 0) {
-      New-Item -ItemType Directory -Force $dist | Out-Null
-      $psi = New-Object System.Diagnostics.ProcessStartInfo $git, "-C `"$root`" show origin/builds:framefx-aarch64.tar.gz"
-      $psi.UseShellExecute = $false
-      $psi.RedirectStandardOutput = $true
-      $p = [System.Diagnostics.Process]::Start($psi)
-      $fs = [IO.File]::Create("$out.tmp")
-      try { $p.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Close() }
-      $p.WaitForExit()
-      if ($p.ExitCode -eq 0 -and (Get-Item "$out.tmp").Length -gt 0) {
-        Move-Item -Force "$out.tmp" $out
-        return $out
-      }
-      Remove-Item "$out.tmp" -ErrorAction SilentlyContinue
+  $url = 'https://github.com/HresTonoseZ/software-vr-frame-fx/releases/latest/download/framefx-aarch64.tar.gz'
+  Write-Host "Downloading the newest release..."
+  try {
+    New-Item -ItemType Directory -Force $dist | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$out.tmp"
+    if ((Get-Item "$out.tmp").Length -gt 0) {
+      Move-Item -Force "$out.tmp" $out
+      return $out
     }
-    Write-Host "Could not fetch the builds branch; using the local package if there is one."
+  } catch {
+    Write-Host "Could not download the release ($($_.Exception.Message)); using the local package if there is one."
   }
+  Remove-Item "$out.tmp" -ErrorAction SilentlyContinue
   if (Test-Path $out) { return $out }
   throw "No package found. Build one (see README) or put framefx-aarch64.tar.gz into dist\."
 }

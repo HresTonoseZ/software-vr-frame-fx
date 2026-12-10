@@ -3,6 +3,7 @@ name: build
 on:
   push:
     branches-ignore: [builds]
+    tags: ['v*']  # a version tag (v1.2.3) becomes a GitHub release
   pull_request:
   workflow_dispatch:
 
@@ -24,6 +25,11 @@ jobs:
             glslang-tools crossbuild-essential-arm64 qemu-user-static \
             libegl-dev:arm64 libgles-dev:arm64 libx11-dev:arm64
       - uses: actions/checkout@v4
+      - name: Check the tag matches the version in the source
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v="$(sed -n 's/^project(framefx VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match version $v"; exit 1; }
       - name: Build, test, package
         run: TOOLCHAIN=cmake/aarch64-linux-gnu.cmake bash packaging/package.sh
       - uses: actions/upload-artifact@v4
@@ -48,3 +54,17 @@ jobs:
           git add framefx-aarch64.tar.gz COMMIT
           git commit -q -m "framefx-aarch64 for ${GITHUB_SHA}"
           git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" builds
+      # A version tag publishes a release; installers and in-app updates use the latest one.
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: FrameFX ${{ github.ref_name }}
+          files: dist/framefx-aarch64.tar.gz
+          generate_release_notes: true
+          body: |
+            **Install on the headset** (Desktop Mode, Konsole):
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-frame-fx/main/packaging/get.sh | bash
+            ```
+            **From a PC:** run `Install.bat` from the source code. Already installed: About → Check for updates.

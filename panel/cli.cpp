@@ -246,7 +246,7 @@ int update(const Options& o) {
   const std::string dir = self_dir();
   const std::string script = dir + "/update.sh";
   if (access(script.c_str(), R_OK) != 0) return fail("update.sh not found next to framefx-panel", o);
-  std::vector<std::string> a = {"bash",     script,         "--repo",  kFrameFxRepo, "--current", kFrameFxCommit,
+  std::vector<std::string> a = {"bash",     script,         "--repo",  kFrameFxRepo, "--current", kFrameFxVersion,
                                 "--asset",  "framefx-aarch64.tar.gz", "--dir", "framefx", "--mode",
                                 o.install ? "install" : "check"};
   if (o.install) a.insert(a.end(), {"--stop", "framefx-panel", "--restart", dir + "/framefx-panel"});

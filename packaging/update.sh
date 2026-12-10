@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Updates an app from the `builds` branch of its GitHub repository.
-# Shared by FrameFX and FrameAwake. Prints one JSON object on stdout.
+# Updates an app from its newest GitHub release. Shared by FrameFX and
+# FrameAwake. Prints one JSON object on stdout.
 #
-#   update.sh --repo OWNER/NAME --current SHA --asset NAME.tar.gz --dir NAME --mode check
+#   update.sh --repo OWNER/NAME --current VERSION --asset NAME.tar.gz --dir NAME --mode check
 #   update.sh ... --mode install [--stop PROCESS] [--restart EXE]
 #
-# `check` compares the source commit of the newest build (COMMIT file on the
-# builds branch) with the running build. `install` also unpacks the package and
-# runs its install.sh; --stop closes the running window first (SIGTERM, so it
-# shuts down cleanly) and --restart opens it again afterwards.
+# `check` compares the newest release (vX.Y.Z) with the running version.
+# `install` also downloads the release package and runs its install.sh;
+# --stop closes the running window first (SIGTERM, so it shuts down cleanly)
+# and --restart opens it again afterwards.
 set -uo pipefail
 
 repo="" current="" asset="" dir="" mode="check" stop="" restart=""
@@ -33,30 +33,33 @@ out() {  # ok available latest error
 fail() { out false false "" "$1"; exit 1; }
 
 [ -n "$repo" ] || fail "This build does not know its repository"
-command -v git >/dev/null || fail "git is not installed"
+command -v curl >/dev/null || fail "curl is not installed"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-if ! GIT_TERMINAL_PROMPT=0 timeout 60 git clone -q --depth 1 --branch builds \
-      "https://github.com/$repo.git" "$tmp/builds" >/dev/null 2>"$tmp/err"; then
-  if grep -qiE "could not read Username|Authentication|403|not found" "$tmp/err"; then
-    fail "No access to github.com/$repo: the repository is private (sign in with git on the headset or make it public)"
-  fi
-  fail "Cannot reach GitHub: $(tail -n 1 "$tmp/err")"
+if ! curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/$repo/releases/latest" -o "$tmp/release.json" 2>"$tmp/err"; then
+  fail "Cannot reach GitHub releases of $repo: $(tail -n 1 "$tmp/err")"
 fi
-latest="$(tr -d ' \n\r' < "$tmp/builds/COMMIT" 2>/dev/null)"
-[ -n "$latest" ] && [ -f "$tmp/builds/$asset" ] || fail "The builds branch has no $asset"
+latest="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)"
+[ -n "$latest" ] || fail "$repo has no releases yet"
 
+# Newer when the release version sorts after the running one.
+cur="${current#v}" new="${latest#v}"
 available=false
-[ "$latest" != "$current" ] && available=true
+if [ "$cur" != "$new" ] && [ "$(printf '%s\n%s\n' "$cur" "$new" | sort -V | tail -n 1)" = "$new" ]; then
+  available=true
+fi
 
 if [ "$mode" = "check" ]; then
   out true "$available" "$latest" ""
   exit 0
 fi
 
-tar -xzf "$tmp/builds/$asset" -C "$tmp" || fail "Cannot unpack $asset"
-[ -x "$tmp/$dir/install.sh" ] || [ -f "$tmp/$dir/install.sh" ] || fail "The package has no install.sh"
+curl -fsSL --max-time 300 "https://github.com/$repo/releases/download/$latest/$asset" -o "$tmp/pkg.tar.gz" \
+  || fail "Cannot download $asset from release $latest"
+tar -xzf "$tmp/pkg.tar.gz" -C "$tmp" || fail "Cannot unpack $asset"
+[ -f "$tmp/$dir/install.sh" ] || fail "The package has no install.sh"
 if [ -n "$stop" ]; then
   pkill -TERM -x "$stop" 2>/dev/null || true
   for _ in $(seq 1 50); do pgrep -x "$stop" >/dev/null || break; sleep 0.1; done

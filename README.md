@@ -1,28 +1,54 @@
 # FrameFX
 
-Sharpness, colour and levels for the **whole Steam Frame image**: games, the Steam UI and passthrough.
+[![Release](https://img.shields.io/github/v/release/HresTonoseZ/software-vr-frame-fx)](https://github.com/HresTonoseZ/software-vr-frame-fx/releases/latest)
+[![Build](https://github.com/HresTonoseZ/software-vr-frame-fx/actions/workflows/build.yml/badge.svg)](https://github.com/HresTonoseZ/software-vr-frame-fx/actions/workflows/build.yml)
 
-![FrameFX](docs/screenshot.png)
+Sharpness, colour and levels for the whole **Steam Frame** image.
+
+![FrameFX](docs/home.png)
+
+## About
+
+FrameFX post-processes everything the Steam Frame shows: games, the Steam UI, panels and passthrough. It costs about
+1 ms of GPU per frame.
+
+- Sharpening up to 3×, debanding and dithering.
+- Exposure, contrast, saturation, vibrance, white balance and a blue-light filter.
+- Levels, and lift / gamma / gain.
+- 12 built-in presets; save, rename and delete your own.
+- A Steam-style window with large controls and controller haptics. Open it from the **+** menu.
+- **Start with the headset**: your settings come back every time SteamVR starts.
+- All settings are remembered between restarts.
+- A JSON API, so other apps and scripts can control FrameFX.
+- Update and uninstall from the window. No root, and uninstalling leaves nothing behind.
+
+Developer: **HresTonoseZ**
 
 ## Install
 
-**From the headset:** in Desktop Mode open **Konsole** and run
+**On the headset:** switch to Desktop Mode, open **Konsole** and run
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-frame-fx/main/packaging/get.sh | bash
 ```
 
-**From a PC:** on the headset enable **Settings → System → Developer Mode** and SSH, then double-click
+**From a PC:** on the headset enable **Settings → System → Developer Mode** and SSH. Download the
+[source code](https://github.com/HresTonoseZ/software-vr-frame-fx/archive/refs/heads/main.zip), double-click
 **`Install.bat`** and enter the headset address (Enter = `frame.local`).
 
-Restart SteamVR and open **FrameFX** from the **+** menu.
+Both install the [latest release](https://github.com/HresTonoseZ/software-vr-frame-fx/releases/latest).
+After that, restart SteamVR and open **FrameFX** from the **+** menu.
 
-## Use
+- **Update:** About → Check for updates.
+- **Uninstall:** About → Uninstall, or run `Uninstall.bat` on the PC.
 
-- Pick a preset or move the sliders; save your own presets.
-- Processing runs while the FrameFX window is open. Closing it puts the layer to sleep: no work, no GPU load.
-- **About** shows the version, checks GitHub for updates and uninstalls (or run **`Uninstall.bat`** on the PC).
-  Nothing is left behind.
+## Screenshots
+
+| Sharpness and detail | Colour |
+|---|---|
+| ![Sharpness and detail](docs/sharpness.png) | ![Colour](docs/colour.png) |
+| **Levels and tones** | **Developers** |
+| ![Levels and tones](docs/levels.png) | ![Developers](docs/developers.png) |
 
 ## API
 
@@ -34,20 +60,26 @@ framefx preset vivid                 # load one by id or name
 framefx get                          # current settings
 framefx set sharpen.strength 1.2     # change one (keys as in `framefx get`)
 framefx reset                        # back to Neutral
-framefx update [--install]           # check GitHub for a newer build / install it
+framefx autostart on | off           # start with the headset
+framefx update [--install]           # check releases for a newer version / install it
 ```
 
-Every command prints one JSON object (`--pretty` to indent). Errors: `{"ok":false,"error":"..."}`, exit code 1;
-bad usage: exit code 2. An open window shows API changes at once.
+The command is `~/.local/bin/framefx`. Every command prints one JSON object; add `--pretty` to indent it.
+On an error it prints `{"ok":false,"error":"..."}` and exits with code 1. Bad usage exits with code 2.
+An open window shows changes made through the API at once.
 
 ## How it works
 
-An implicit Vulkan layer in `vrcompositor` adds one pass to the compositor's own GPU submit (debanding → CAS
-sharpening → 3D LUT → dithering), about 1 ms of GPU per frame. Colour controls are baked into the LUT on the CPU.
-The window (`framefx-panel`) talks to the layer through shared memory.
+FrameFX installs an implicit Vulkan layer in `vrcompositor`. The layer adds one pass to the compositor's own GPU
+submit: debanding, then CAS sharpening, then a 3D LUT, then dithering. Colour controls are baked into the LUT on
+the CPU. The window (`framefx-panel`) talks to the layer through shared memory.
 
-Kill switch: `bash ~/.local/share/framefx/install.sh --disable`. A crash guard turns the layer off after three
-failed SteamVR starts.
+Processing runs while the window is open. **Start with the headset** adds a systemd user service that is bound to
+`steamvr.service`, so processing runs whenever SteamVR runs, even with the window closed. Otherwise the layer
+sleeps: it does no work at all.
+
+**Kill switch:** `bash ~/.local/share/framefx/install.sh --disable`.
+A crash guard also turns the layer off after three failed SteamVR starts.
 
 ## Repository
 
@@ -55,13 +87,19 @@ failed SteamVR starts.
 |---|---|
 | `common/` | core: settings, presets, shared memory |
 | `layer/`, `shaders/` | the Vulkan layer |
-| `panel/` | the window and the API (`cli.cpp`) |
+| `panel/` | the window, autostart and the API (`cli.cpp`) |
 | `packaging/` | `get.sh`, `install.sh`, `uninstall.sh`, `update.sh`, `package.sh`, `deploy.ps1`, `build.ps1` |
 | `presets/` | built-in presets |
 | `tests/` | unit tests |
+| `docs/` | screenshots |
 
-CI cross-compiles every push and publishes the package to the `builds` branch (used by the installers and updates).
-Local builds: `bash packaging/package.sh` (aarch64) or `packaging\build.ps1` (Docker).
+CI builds and tests every push.
+
+A version tag (`vX.Y.Z`, matching the version in the source) publishes a **release**. The installers and in-app
+updates use the latest release.
+
+Local builds:
+- `bash packaging/package.sh` builds natively on aarch64.
+- `packaging\build.ps1` builds with Docker.
+
 `framefx-panel --snapshot out.png [page]` renders the window without a display.
-
-Developer: HresTonoseZ
