@@ -138,6 +138,17 @@ void open_window(const std::string& app, const std::string& exe) {
   }
 }
 
+bool hand_over_to_vr(const std::string& exe) {
+  const std::string env = steam_env();
+  const size_t at = env.find("--setenv=DISPLAY=");
+  if (at == std::string::npos) return false;  // Steam not running
+  const size_t start = at + std::string("--setenv=DISPLAY=").size();
+  const std::string steam_display = env.substr(start, env.find('\'', start) - start);
+  const char* mine = std::getenv("DISPLAY");
+  if (mine && steam_display == mine) return false;  // already in VR
+  return sh("systemd-run --user --collect --quiet" + env + " '" + exe + "'") == 0;
+}
+
 void stop_service(const std::string& app) {
   if (lock_held(app, "service.lock")) sh("systemctl --user stop " + unit_name(app));
 }

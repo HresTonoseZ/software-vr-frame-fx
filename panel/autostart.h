@@ -26,6 +26,12 @@ bool take_lock(const std::string& app, const char* name);
 // two minutes. Does nothing if the window is already open.
 void open_window(const std::string& app, const std::string& exe);
 
+// Started from the desktop (another X display than the Steam client's): opens
+// the window in VR instead, on the headset's panel, and returns true (the
+// caller then exits). False when already on Steam's display or Steam is not
+// running: open the window here.
+bool hand_over_to_vr(const std::string& exe);
+
 // Stops the running autostart service and waits for it (the window was closed:
 // the app turns off until the next start). Autostart itself stays on.
 void stop_service(const std::string& app);

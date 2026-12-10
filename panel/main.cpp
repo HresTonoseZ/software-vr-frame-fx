@@ -212,6 +212,8 @@ int run_snapshot(framefx::Shm* shm, const std::string& out, int page) {
 }
 
 int run_window(framefx::Shm* shm) {
+  // Launched from the desktop: open in VR, on the headset's panel.
+  if (autostart::hand_over_to_vr(exe_dir() + "/framefx-panel")) return 0;
   if (!take_instance_lock() && !replace_running_panel()) return 0;
   struct sigaction sa {};
   sa.sa_handler = on_signal;
