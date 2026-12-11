@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Updates an app from its newest GitHub release. The same file in FrameAwake and
-# FrameFX. Prints one JSON object on stdout.
+# Updates an app from its newest GitHub release. The same file in FrameAwake,
+# FrameFX and FrameHands. Prints one JSON object on stdout.
 #
 #   update.sh --repo OWNER/NAME --current VERSION --asset NAME.tar.gz --dir NAME --mode check
 #   update.sh ... --mode install [--stop PROCESS] [--restart EXE]
@@ -40,12 +40,28 @@ command -v curl >/dev/null || fail "curl is not installed"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-if ! curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/$repo/releases/latest" -o "$tmp/release.json" 2>"$tmp/err"; then
-  fail "Cannot reach GitHub releases of $repo: $(tail -n 1 "$tmp/err")"
+# The newest release's tag, from where github.com/OWNER/NAME/releases/latest
+# redirects (.../releases/tag/vX.Y.Z). Not the REST API: it allows only 60
+# requests an hour for every device behind the same home address, and then
+# fails with 403. The API is only the fallback.
+latest=""
+url="$(curl -fsSL --max-time 30 -o /dev/null -w '%{url_effective}' \
+        "https://github.com/$repo/releases/latest" 2>"$tmp/err")"
+rc=$?
+case "$url" in */releases/tag/*) latest="${url##*/releases/tag/}" ;; esac
+if [ -z "$latest" ] && [ $rc -eq 0 ]; then
+  fail "$repo has no releases yet"
 fi
-latest="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)"
-[ -n "$latest" ] || fail "$repo has no releases yet"
+if [ -z "$latest" ] && grep -q 'error: 404' "$tmp/err"; then
+  fail "No releases to update from: $repo is private or has none (update with Install.bat)"
+fi
+if [ -z "$latest" ]; then
+  if curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/$repo/releases/latest" -o "$tmp/release.json" 2>>"$tmp/err"; then
+    latest="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)"
+  fi
+  [ -n "$latest" ] || fail "Cannot reach GitHub releases of $repo: $(tail -n 1 "$tmp/err")"
+fi
 
 # Newer when the release version sorts after the running one.
 cur="${current#v}" new="${latest#v}"
