@@ -109,6 +109,8 @@ class Panel {
   long long state_mtime() const;
   void check_update();
   void start_update();
+  void draw_update_progress();
+  std::string update_progress_file() const;
 
   void mark_colour();
   void mark_params();
@@ -169,5 +171,8 @@ class Panel {
   std::string last_status_;
   std::string toast_;
   double toast_until_s_ = 0;
+  bool updating_ = false;  // the updater runs: About shows its progress
+  std::string update_progress_;
+  double update_read_s_ = 0;
   double now_s_ = 0;
 };

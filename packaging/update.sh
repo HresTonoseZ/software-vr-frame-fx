@@ -10,8 +10,12 @@
 # against it, and runs the package's install.sh. That puts the new version next
 # to the old one and keeps the old one for a rollback; nothing is rebuilt on the
 # headset. --stop closes the running window first (SIGTERM, so it shuts down
-# cleanly) and --restart opens it again afterwards. The temporary folder is
-# deleted in every case.
+# cleanly) and --restart opens it again as soon as the install is done. The
+# temporary folder is deleted in every case.
+#
+# While installing, the progress is in $XDG_RUNTIME_DIR/NAME/update.progress,
+# one line the window shows as a progress bar: "downloading PERCENT",
+# "installing", "done" or "failed MESSAGE".
 set -uo pipefail
 
 repo="" current="" asset="" dir="" mode="check" stop="" restart=""
@@ -33,7 +37,13 @@ out() {  # ok available latest error
   printf '{"ok":%s,"current":"%s","latest":"%s","available":%s,"error":"%s"}\n' \
     "$1" "$(esc "$current")" "$(esc "$3")" "$2" "$(esc "$4")"
 }
-fail() { out false false "" "$1"; exit 1; }
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$dir"
+PROGRESS="$RUN/update.progress"
+progress() {
+  [ "$mode" = "install" ] || return 0
+  mkdir -p "$RUN" && printf '%s\n' "$*" >"$PROGRESS.tmp" && mv -f "$PROGRESS.tmp" "$PROGRESS"
+}
+fail() { progress "failed $1"; out false false "" "$1"; exit 1; }
 
 [ -n "$repo" ] || fail "This build does not know its repository"
 command -v curl >/dev/null || fail "curl is not installed"
@@ -76,13 +86,29 @@ if [ "$mode" = "check" ]; then
 fi
 
 base="https://github.com/$repo/releases/download/$latest"
-curl -fsSL --max-time 300 "$base/$asset" -o "$tmp/$asset" || fail "Cannot download $asset from release $latest"
+# The download in the background, its size polled for the progress bar.
+progress "downloading 0"
+total="$(curl -fsSLI --max-time 30 "$base/$asset" 2>/dev/null | tr -d '\r' |
+         awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
+curl -fsSL --max-time 300 "$base/$asset" -o "$tmp/$asset" &
+dl=$!
+while kill -0 "$dl" 2>/dev/null; do
+  if [ "${total:-0}" -gt 0 ]; then
+    have="$(stat -c %s "$tmp/$asset" 2>/dev/null || echo 0)"
+    progress "downloading $((have * 100 / total))"
+  fi
+  sleep 0.2
+done
+wait "$dl" || fail "Cannot download $asset from release $latest"
+progress "downloading 100"
 curl -fsSL --max-time 30 "$base/$asset.sha256" -o "$tmp/$asset.sha256" \
   || fail "Release $latest has no $asset.sha256 to check the download against"
 ( cd "$tmp" && sha256sum -c --status "$asset.sha256" ) || fail "The download of $asset is damaged (checksum mismatch)"
 mkdir "$tmp/pkg"
 tar -xzf "$tmp/$asset" -C "$tmp/pkg" || fail "Cannot unpack $asset"
 [ -f "$tmp/pkg/$dir/install.sh" ] || fail "The package has no install.sh"
+progress "installing"
+sleep 0.5  # the window shows it before it closes
 if [ -n "$stop" ]; then
   pkill -TERM -x "$stop" 2>/dev/null || true
   for _ in $(seq 1 50); do pgrep -x "$stop" >/dev/null || break; sleep 0.1; done
@@ -90,13 +116,14 @@ fi
 if ! bash "$tmp/pkg/$dir/install.sh" >"$tmp/install.log" 2>&1; then
   fail "install.sh failed: $(tail -n 1 "$tmp/install.log")"
 fi
-# Open the window again, unless the app's autostart service (restarted by
-# install.sh) is already running it: a second window would close the first.
+# Open the window again right away. With "Start with the headset" the app's
+# autostart service (started again by install.sh) would open it too, but only
+# after giving the dashboard a few seconds; it leaves an open window alone.
+panel_open() { [ -e "$RUN/panel.lock" ] && ! flock -n "$RUN/panel.lock" true 2>/dev/null; }
 if [ -n "$restart" ] && [ -x "$restart" ]; then
-  for _ in $(seq 1 30); do [ -n "$stop" ] && pgrep -x "$stop" >/dev/null && break; sleep 0.1; done
-  if [ -z "$stop" ] || ! pgrep -x "$stop" >/dev/null; then
-    setsid "$restart" >/dev/null 2>&1 < /dev/null &
-  fi
+  sleep 0.3
+  panel_open || setsid "$restart" >/dev/null 2>&1 </dev/null &
 fi
+progress "done"
 current="$latest"
 out true false "$latest" ""
