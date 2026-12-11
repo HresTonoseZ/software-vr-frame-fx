@@ -111,6 +111,7 @@ No root: the read-only system partition is never touched. Uninstalling removes a
 | `common/` | core: settings, presets, shared memory |
 | `layer/`, `shaders/` | the Vulkan layer |
 | `panel/` | the window, autostart and the API (`cli.cpp`) |
+| `tools/` | `make_icon.py`: the icon, in one style with FrameAwake's, FrameFX's and FrameHands' |
 | `packaging/` | `get.sh`, `install.sh`, `uninstall.sh`, `update.sh`, `package.sh`, `deploy.ps1`, `build.ps1` |
 | `presets/` | built-in presets |
 | `tests/` | unit tests |
