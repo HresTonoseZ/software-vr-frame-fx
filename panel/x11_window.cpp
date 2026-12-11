@@ -7,6 +7,7 @@
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <sys/select.h>
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <clocale>
 #include <cstdio>
 #include <vector>
+#include <string>
 
 #include "imgui.h"
 
@@ -52,28 +54,6 @@ ImGuiKey to_imgui_key(KeySym k) {
   }
 }
 
-// 64x64 window icon matching icon.png (three sliders), as _NET_WM_ICON ARGB data.
-void set_icon(Display* dpy, Window win) {
-  const int n = 64;
-  std::vector<unsigned long> data(2 + n * n, 0xff17191eUL);
-  data[0] = n;
-  data[1] = n;
-  const unsigned long colours[3] = {0xff5dcaa5UL, 0xff85b7ebUL, 0xffef9f27UL};
-  const int rows[3] = {17, 32, 47}, knobs[3] = {14, 36, 18};
-  auto put = [&](int x, int y, unsigned long c) {
-    if (x >= 0 && y >= 0 && x < n && y < n) data[2 + size_t(y) * n + x] = c;
-  };
-  for (int i = 0; i < 3; ++i) {
-    for (int x = 12; x <= 52; ++x)
-      for (int dy = -2; dy <= 2; ++dy) put(x, rows[i] + dy, colours[i]);
-    for (int dy = -5; dy <= 5; ++dy)
-      for (int dx = -5; dx <= 5; ++dx)
-        if (dx * dx + dy * dy <= 25) put(knobs[i] + dx, rows[i] + dy, 0xffffffffUL);
-  }
-  const Atom icon = XInternAtom(dpy, "_NET_WM_ICON", False);
-  XChangeProperty(dpy, win, icon, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(data.data()),
-                  int(data.size()));
-}
 
 // Minimal runtime bindings (dlopen) for libpng's simplified API and Xcursor,
 // so the build needs neither library.
@@ -86,6 +66,54 @@ struct XcursorImg {  // XcursorImage
   unsigned version, size, width, height, xhot, yhot, delay;
   unsigned* pixels;
 };
+
+// The window icon (the VR taskbar and the desktop show it): icon.png next to the
+// program, the same picture as the + menu's, scaled to 64x64 as _NET_WM_ICON ARGB.
+void set_icon(Display* dpy, Window win) {
+  char exe[4096];
+  const ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (len <= 0) return;
+  exe[len] = 0;
+  std::string path(exe);
+  path = path.substr(0, path.rfind('/') + 1) + "icon.png";
+  void* png = dlopen("libpng16.so.16", RTLD_NOW | RTLD_LOCAL);
+  if (!png) return;
+  auto begin = reinterpret_cast<int (*)(PngImage*, const char*)>(dlsym(png, "png_image_begin_read_from_file"));
+  auto finish = reinterpret_cast<int (*)(PngImage*, const void*, void*, int32_t, void*)>(
+      dlsym(png, "png_image_finish_read"));
+  auto release = reinterpret_cast<void (*)(PngImage*)>(dlsym(png, "png_image_free"));
+  PngImage img{};
+  img.version = 1;  // PNG_IMAGE_VERSION
+  std::vector<unsigned char> rgba;
+  bool ok = false;
+  if (begin && finish && release && begin(&img, path.c_str()) && img.width >= 64 && img.width <= 1024 &&
+      img.height == img.width) {
+    img.format = 0x03;  // PNG_FORMAT_RGBA
+    rgba.assign(size_t(img.width) * img.height * 4, 0);
+    ok = finish(&img, nullptr, rgba.data(), 0, nullptr) != 0;
+  }
+  if (img.opaque && release) release(&img);
+  if (!ok) return;
+  const int n = 64, src = int(img.width), f = src / n;
+  std::vector<unsigned long> data(2 + size_t(n) * n, 0);
+  data[0] = data[1] = n;
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {  // box filter, colour weighted by alpha
+      unsigned long sum[4] = {0, 0, 0, 0};
+      for (int sy = 0; sy < f; ++sy)
+        for (int sx = 0; sx < f; ++sx) {
+          const unsigned char* q = &rgba[(size_t(y * f + sy) * src + size_t(x * f + sx)) * 4];
+          for (int i = 0; i < 3; ++i) sum[i] += static_cast<unsigned long>(q[i]) * q[3];
+          sum[3] += q[3];
+        }
+      if (!sum[3]) continue;
+      const unsigned long a = sum[3] / (f * f), r = sum[0] / sum[3], g = sum[1] / sum[3], b = sum[2] / sum[3];
+      data[2 + size_t(y) * n + x] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+  const Atom icon = XInternAtom(dpy, "_NET_WM_ICON", False);
+  XChangeProperty(dpy, win, icon, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<unsigned char*>(data.data()),
+                  int(data.size()));
+}
 
 // SteamVR's own laser pointer image, premultiplied ARGB for Xcursor.
 bool load_steamvr_pointer(std::vector<unsigned>& argb, unsigned* w, unsigned* h) {
