@@ -238,8 +238,15 @@ install_app() {
   else
     mv "$DATA/app.new" "$PROG"
   fi
+  # Updating from a version before the app/ layout: its updater reopens the
+  # window from the old path, which remove_old_layout deletes, so open it here.
+  local from_old_updater=0
+  if [ -e "$DATA/$EXE" ] && ps -o args= -p "$PPID" 2>/dev/null | grep -q 'update\.sh.*--restart'; then
+    from_old_updater=1
+  fi
   remove_old_layout
   finish
+  [ "$from_old_updater" = 1 ] && restart_app
   say "$NAME $(cat "$PROG/VERSION") installed: $PROG"
   [ -d "$PREV" ] && say "Previous version kept for rollback: $(cat "$PREV/VERSION" 2>/dev/null || echo '?')"
   say "Open $NAME from the + menu. API: $CLI_LINK help"
