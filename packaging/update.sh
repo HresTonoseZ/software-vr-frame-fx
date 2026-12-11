@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Updates an app from its newest GitHub release. Shared by FrameFX and
-# FrameAwake. Prints one JSON object on stdout.
+# Updates an app from its newest GitHub release. The same file in FrameAwake and
+# FrameFX. Prints one JSON object on stdout.
 #
 #   update.sh --repo OWNER/NAME --current VERSION --asset NAME.tar.gz --dir NAME --mode check
 #   update.sh ... --mode install [--stop PROCESS] [--restart EXE]
 #
 # `check` compares the newest release (vX.Y.Z) with the running version.
-# `install` also downloads the release package and runs its install.sh;
-# --stop closes the running window first (SIGTERM, so it shuts down cleanly)
-# and --restart opens it again afterwards.
+# `install` downloads the release package and its .sha256, checks the package
+# against it, and runs the package's install.sh. That puts the new version next
+# to the old one and keeps the old one for a rollback; nothing is rebuilt on the
+# headset. --stop closes the running window first (SIGTERM, so it shuts down
+# cleanly) and --restart opens it again afterwards. The temporary folder is
+# deleted in every case.
 set -uo pipefail
 
 repo="" current="" asset="" dir="" mode="check" stop="" restart=""
@@ -56,19 +59,28 @@ if [ "$mode" = "check" ]; then
   exit 0
 fi
 
-curl -fsSL --max-time 300 "https://github.com/$repo/releases/download/$latest/$asset" -o "$tmp/pkg.tar.gz" \
-  || fail "Cannot download $asset from release $latest"
-tar -xzf "$tmp/pkg.tar.gz" -C "$tmp" || fail "Cannot unpack $asset"
-[ -f "$tmp/$dir/install.sh" ] || fail "The package has no install.sh"
+base="https://github.com/$repo/releases/download/$latest"
+curl -fsSL --max-time 300 "$base/$asset" -o "$tmp/$asset" || fail "Cannot download $asset from release $latest"
+curl -fsSL --max-time 30 "$base/$asset.sha256" -o "$tmp/$asset.sha256" \
+  || fail "Release $latest has no $asset.sha256 to check the download against"
+( cd "$tmp" && sha256sum -c --status "$asset.sha256" ) || fail "The download of $asset is damaged (checksum mismatch)"
+mkdir "$tmp/pkg"
+tar -xzf "$tmp/$asset" -C "$tmp/pkg" || fail "Cannot unpack $asset"
+[ -f "$tmp/pkg/$dir/install.sh" ] || fail "The package has no install.sh"
 if [ -n "$stop" ]; then
   pkill -TERM -x "$stop" 2>/dev/null || true
   for _ in $(seq 1 50); do pgrep -x "$stop" >/dev/null || break; sleep 0.1; done
 fi
-if ! bash "$tmp/$dir/install.sh" >"$tmp/install.log" 2>&1; then
+if ! bash "$tmp/pkg/$dir/install.sh" >"$tmp/install.log" 2>&1; then
   fail "install.sh failed: $(tail -n 1 "$tmp/install.log")"
 fi
+# Open the window again, unless the app's autostart service (restarted by
+# install.sh) is already running it: a second window would close the first.
 if [ -n "$restart" ] && [ -x "$restart" ]; then
-  setsid "$restart" >/dev/null 2>&1 < /dev/null &
+  for _ in $(seq 1 30); do [ -n "$stop" ] && pgrep -x "$stop" >/dev/null && break; sleep 0.1; done
+  if [ -z "$stop" ] || ! pgrep -x "$stop" >/dev/null; then
+    setsid "$restart" >/dev/null 2>&1 < /dev/null &
+  fi
 fi
 current="$latest"
 out true false "$latest" ""

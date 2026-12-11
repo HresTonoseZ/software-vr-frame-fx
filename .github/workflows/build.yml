@@ -1,3 +1,4 @@
+# The same file in FrameAwake and FrameFX except for the app's names and build packages.
 name: build
 
 on:
@@ -35,7 +36,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: framefx-aarch64
-          path: dist/framefx-aarch64.tar.gz
+          path: |
+            dist/framefx-aarch64.tar.gz
+            dist/framefx-aarch64.tar.gz.sha256
           if-no-files-found: error
       # The latest package of main also goes to the `builds` branch (one commit,
       # replaced each time) so it can be fetched with plain git.
@@ -46,12 +49,12 @@ jobs:
         run: |
           set -e
           mkdir /tmp/pub && cd /tmp/pub
-          cp "$GITHUB_WORKSPACE/dist/framefx-aarch64.tar.gz" .
+          cp "$GITHUB_WORKSPACE"/dist/framefx-aarch64.tar.gz* .
           echo "${GITHUB_SHA}" > COMMIT
           git init -q -b builds
           git config user.name "framefx-ci"
           git config user.email "framefx-ci@users.noreply.github.com"
-          git add framefx-aarch64.tar.gz COMMIT
+          git add framefx-aarch64.tar.gz framefx-aarch64.tar.gz.sha256 COMMIT
           git commit -q -m "framefx-aarch64 for ${GITHUB_SHA}"
           git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" builds
       # A version tag publishes a release; installers and in-app updates use the latest one.
@@ -60,7 +63,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: FrameFX ${{ github.ref_name }}
-          files: dist/framefx-aarch64.tar.gz
+          # The .sha256 is checked by get.sh, Install.bat and in-app updates.
+          files: |
+            dist/framefx-aarch64.tar.gz
+            dist/framefx-aarch64.tar.gz.sha256
           generate_release_notes: true
           body: |
             **Install on the headset** (Desktop Mode, Konsole):

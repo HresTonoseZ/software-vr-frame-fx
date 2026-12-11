@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Configure, build, test and package FrameFX.
+# Configure, build, test and package the app: dist/<app>-<arch>.tar.gz and its .sha256.
 #   native aarch64:  bash packaging/package.sh
 #   cross from x86:  TOOLCHAIN=cmake/aarch64-linux-gnu.cmake bash packaging/package.sh
+# BUILD_DIR and OUT_DIR move the build and the output (Docker, deploy.ps1 -FromSource).
+# The same file in FrameAwake and FrameFX except for APP.
 set -euo pipefail
+APP=framefx
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD_DIR:-$ROOT/build}"
@@ -17,8 +20,9 @@ cmake --build "$BUILD"
 ctest --test-dir "$BUILD" --output-on-failure
 
 rm -rf "$BUILD/pkg"
-cmake --install "$BUILD" --prefix "$BUILD/pkg/framefx"
+cmake --install "$BUILD" --prefix "$BUILD/pkg/$APP"
 mkdir -p "$OUT"
-archive="$OUT/framefx-$ARCH.tar.gz"
-tar -czf "$archive" -C "$BUILD/pkg" framefx
-echo "package: $archive"
+archive="$APP-$ARCH.tar.gz"
+tar -czf "$OUT/$archive" -C "$BUILD/pkg" "$APP"
+( cd "$OUT" && sha256sum "$archive" > "$archive.sha256" )
+echo "package: $OUT/$archive (+ .sha256)"

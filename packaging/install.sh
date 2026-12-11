@@ -1,39 +1,62 @@
 #!/usr/bin/env bash
-# FrameFX installer for the Steam Frame. Run from the unpacked package:
-#   bash install.sh                 install / update (settings are kept)
-#   bash install.sh --uninstall     remove FrameFX completely, settings included
-#   bash install.sh --uninstall --keep-settings
-#   bash install.sh --disable       kill switch: layer stays passive (restart SteamVR)
-#   bash install.sh --enable        remove the kill switch, reset the crash guard
+# FrameFX installer for the Steam Frame (no root). Run from the unpacked package:
+#   bash install.sh                            install or update (settings are kept)
+#   bash install.sh --rollback                 go back to the version before the last update
+#   bash install.sh --uninstall [--keep-settings]   remove FrameFX (uninstall.sh does the same)
+#   bash install.sh --disable                  kill switch: the layer stays passive (restart SteamVR)
+#   bash install.sh --enable                   remove the kill switch, reset the crash guard
+#   add --restart to open the window afterwards (in-app update and rollback do)
 #
-# What FrameFX puts on the headset, and nothing else:
-#   ~/.local/share/framefx/                          program, settings (user/), logs (logs/)
-#   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json
+# What FrameFX puts on the headset, and nothing else (--uninstall removes all of it):
+#   ~/.local/share/framefx/app/                the program, replaced as a whole on update
+#   ~/.local/share/framefx/app.previous/       the version before, for --rollback
+#   ~/.local/share/framefx/user/               settings and your presets
+#   ~/.local/share/framefx/logs/               the layer's log and crash guard
+#   ~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json   registers the layer
 #   ~/.local/share/applications/framefx.desktop     launcher (Steam Frame "+" menu, app menu)
-#   ~/.local/bin/framefx                             the API command (link to framefx-panel)
-#   ~/Desktop/FrameFX.desktop                        desktop shortcut
-#   $XDG_RUNTIME_DIR/framefx/                        shared state in RAM, gone after reboot
+#   ~/Desktop/FrameFX.desktop                  desktop shortcut
+#   ~/.local/bin/framefx                       the API command (link into app/)
+#   ~/.config/systemd/user/framefx-autostart.service   only with "Start with the headset"
+#   $XDG_RUNTIME_DIR/framefx/                  shared state in RAM, gone after reboot
+# Names: "FrameFX" where people read it (window, menu, desktop shortcut),
+# "framefx" for files, folders, commands and services.
 # No root, the read-only system partition is never touched.
+#
+# This file is the same in FrameAwake and FrameFX except for the part marked
+# "FrameFX only" below.
 set -euo pipefail
 
+# ---------------------------------------------------------------- the app --
+APP=framefx
+NAME=FrameFX
+EXE=framefx-panel
+PACKAGE_FILES="framefx-panel libVkLayer_framefx.so VkLayer_framefx.json.in icon.png presets install.sh uninstall.sh probe.sh update.sh VERSION"
+GENERIC_NAME="Image post-processing"
+COMMENT="Sharpness, levels and colour for the whole headset image"
+CATEGORIES="Utility;Graphics;"
+
+# ------------------------------------------------------------------ paths --
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-DATA="$DATA_HOME/framefx"
+DATA="$DATA_HOME/$APP"
+PROG="$DATA/app"
+PREV="$DATA/app.previous"
 USER_DIR="$DATA/user"
 LOGS="$DATA/logs"
-LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_framefx.json"
-RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/framefx"
-APP_LAUNCHER="$DATA_HOME/applications/framefx.desktop"
+APP_LAUNCHER="$DATA_HOME/applications/$APP.desktop"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
-DESKTOP_LAUNCHER="$DESKTOP_DIR/FrameFX.desktop"
-CLI_LINK="$HOME/.local/bin/framefx"
+DESKTOP_LAUNCHER="$DESKTOP_DIR/$NAME.desktop"
+CLI_LINK="$HOME/.local/bin/$APP"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT="$APP-autostart.service"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$APP"
+BUILD_LEFTOVERS="$HOME/.cache/$APP-build."  # deploy.ps1 -FromSource, if it was cut off
 
-# Leftovers of older versions, cleaned on install and uninstall: the SteamVR
-# dashboard registration (until 0.4), settings outside the program folder
-# (until 0.2), removed features.
+# --------------------------------------------------------- FrameFX only --
+LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_framefx.json"
 OPENVR_CFG="$HOME/.config/openvr/config"
-LEGACY_STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"
-LEGACY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"
+LEGACY_STEAM_LOG="$HOME/.local/share/Steam/logs/vrclient_framefx-overlay.txt"  # until 0.4
+LEGACY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/framefx"                      # until 0.2
 LEGACY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/framefx"
 
 # Removes FrameFX entries from SteamVR's config files (left by versions that
@@ -80,118 +103,207 @@ edit("steamvr.vrsettings", vrsettings)
 PY
 }
 
-# SIGTERM: the window closes cleanly and puts the layer to sleep.
-stop_panel() {
-  pkill -x framefx-panel 2>/dev/null || true
-  pkill -x framefx-overlay 2>/dev/null || true
-  for _ in $(seq 1 30); do pgrep -x framefx-panel >/dev/null || break; sleep 0.1; done
+app_migrate() {
+  scrub_legacy_steamvr
+  rm -rf "$USER_DIR/shaders" "$USER_DIR/luts" "$LEGACY_STATE"
+  if [ -d "$LEGACY_CONF" ]; then
+    cp -rn "$LEGACY_CONF"/. "$USER_DIR"/ 2>/dev/null || true
+    rm -rf "$LEGACY_CONF"
+  fi
+  mkdir -p "$USER_DIR/presets"
+  # Built-in presets moved into app/ (0.7): the current one is stored with its path.
+  [ -f "$USER_DIR/current.json" ] && sed -i "s|$DATA/presets/|$PROG/presets/|g" "$USER_DIR/current.json"
+  return 0
 }
 
-# App menu entry (listed under "+" in the Steam Frame dashboard) and a desktop shortcut.
+# The layer is registered with an absolute path (loaders resolve relative ones
+# differently). vrcompositor loads the new layer when SteamVR restarts.
+app_after_install() {
+  mkdir -p "$(dirname "$LAYER_JSON")"
+  sed "s|@FRAMEFX_LAYER_LIBRARY@|$PROG/libVkLayer_framefx.so|" "$PROG/VkLayer_framefx.json.in" > "$LAYER_JSON"
+  rm -f "$LOGS/crashguard"
+  "$PROG/$EXE" --apply >/dev/null 2>&1 || true
+}
+
+app_before_uninstall() { :; }
+
+app_uninstall_extra() {
+  rm -f "$LAYER_JSON"
+  scrub_legacy_steamvr
+  rm -rf "$LEGACY_CONF" "$LEGACY_STATE"
+  rmdir "$(dirname "$LAYER_JSON")" "$(dirname "$(dirname "$LAYER_JSON")")" 2>/dev/null || true
+}
+
+app_option() {
+  case "$1" in
+    --disable) mkdir -p "$USER_DIR"; touch "$USER_DIR/disable"; echo "Layer disabled. Restart SteamVR." ;;
+    --enable) rm -f "$USER_DIR/disable" "$LOGS/crashguard"; echo "Layer enabled, crash guard reset. Restart SteamVR." ;;
+    *) return 1 ;;
+  esac
+}
+
+UNINSTALL_NOTE="Restart SteamVR."
+INSTALL_NOTE="Restart SteamVR to load the new layer."
+# ------------------------------------------------------ end of FrameFX only --
+
+say() { echo "$*"; }
+notify() { command -v notify-send >/dev/null && notify-send -i dialog-information "$NAME" "$1" 2>/dev/null || true; }
+autostart_enabled() { [ -e "$UNIT_DIR/steamvr.service.wants/$UNIT" ]; }
+
+# SIGTERM: the window closes cleanly (and the autostart service with it).
+stop_app() {
+  pkill -TERM -x "$EXE" 2>/dev/null || true
+  for _ in $(seq 1 50); do pgrep -x "$EXE" >/dev/null || break; sleep 0.1; done
+}
+
+# Opens the window again. With "Start with the headset" the autostart service
+# (started again by finish) opens it itself; a second window would close the first.
+restart_app() {
+  if autostart_enabled && systemctl --user is-active --quiet steamvr.service 2>/dev/null; then return 0; fi
+  [ -x "$PROG/$EXE" ] && { setsid "$PROG/$EXE" >/dev/null 2>&1 < /dev/null & }
+  return 0
+}
+
+# Launchers: the app menu entry (the Steam Frame "+" menu lists it) and a desktop shortcut.
 write_launchers() {
   mkdir -p "$(dirname "$APP_LAUNCHER")"
   cat > "$APP_LAUNCHER" <<EOF
 [Desktop Entry]
 Type=Application
-Name=FrameFX
-GenericName=Image post-processing
-Comment=Sharpness, levels and colour for the whole headset image
-Exec=$DATA/framefx-panel
-Icon=$DATA/icon.png
-StartupWMClass=FrameFX
+Name=$NAME
+GenericName=$GENERIC_NAME
+Comment=$COMMENT
+Exec=$PROG/$EXE
+Icon=$PROG/icon.png
+StartupWMClass=$NAME
 Terminal=false
-Categories=Utility;Graphics;
+Categories=$CATEGORIES
 StartupNotify=false
 EOF
   chmod 644 "$APP_LAUNCHER"
+  rm -f "$DESKTOP_DIR/$APP.desktop"  # the lower-case name some versions used
   if [ -d "$DESKTOP_DIR" ]; then
     cp "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
     chmod 755 "$DESKTOP_LAUNCHER"  # KDE only runs executable desktop files
+    command -v gio >/dev/null && gio set "$DESKTOP_LAUNCHER" metadata::trusted true 2>/dev/null || true
   fi
+  mkdir -p "$(dirname "$CLI_LINK")"
+  ln -sfn "$PROG/$EXE" "$CLI_LINK"
+}
+
+# Everything in the data folder that is not app/, app.previous/, user/ or logs/
+# is a program file of the layout before app/ existed.
+remove_old_layout() {
+  find "$DATA" -mindepth 1 -maxdepth 1 ! -name app ! -name app.previous ! -name user ! -name logs \
+    -exec rm -rf {} +
+}
+
+# After the program changed: launchers, the app's own steps, and the autostart
+# unit rewritten for the program now in app/.
+finish() {
+  write_launchers
+  app_after_install
+  if autostart_enabled; then "$PROG/$EXE" autostart on >/dev/null 2>&1 || true; fi
+}
+
+install_app() {
+  local f
+  for f in $PACKAGE_FILES; do
+    [ -e "$SRC/$f" ] || { echo "The package is missing $f" >&2; exit 1; }
+  done
+  if [ "$(uname -m)" != "aarch64" ]; then
+    echo "Warning: this is not aarch64 ($(uname -m)). The package is built for the Steam Frame." >&2
+  fi
+  stop_app
+  # Leftovers of a cut-off build from source; the one this runs from is deleted by deploy.ps1.
+  for f in "$BUILD_LEFTOVERS"*; do
+    case "$SRC/" in "$f"/*) ;; *) rm -rf "$f" ;; esac
+  done
+  mkdir -p "$DATA" "$USER_DIR" "$LOGS"
+  app_migrate
+
+  # The new version is copied next to the old one and then swapped in with one
+  # rename, so an interrupted update leaves the old version working.
+  rm -rf "$DATA/app.new"
+  cp -a "$SRC/." "$DATA/app.new"
+  if [ -d "$PROG" ]; then
+    if mv --exchange "$DATA/app.new" "$PROG" 2>/dev/null; then
+      rm -rf "$PREV"
+      mv "$DATA/app.new" "$PREV"
+    else
+      rm -rf "$PREV"
+      mv "$PROG" "$PREV"
+      mv "$DATA/app.new" "$PROG"
+    fi
+  else
+    mv "$DATA/app.new" "$PROG"
+  fi
+  remove_old_layout
+  finish
+  say "$NAME $(cat "$PROG/VERSION") installed: $PROG"
+  [ -d "$PREV" ] && say "Previous version kept for rollback: $(cat "$PREV/VERSION" 2>/dev/null || echo '?')"
+  say "Open $NAME from the + menu. API: $CLI_LINK help"
+  [ -n "$INSTALL_NOTE" ] && say "$INSTALL_NOTE"
+  return 0
+}
+
+rollback() {
+  [ -d "$PREV" ] || { echo "There is no previous version to go back to." >&2; exit 1; }
+  stop_app
+  if ! mv --exchange "$PREV" "$PROG" 2>/dev/null; then
+    mv "$PROG" "$DATA/app.swap" && mv "$PREV" "$PROG" && mv "$DATA/app.swap" "$PREV"
+  fi
+  finish
+  say "$NAME is back at version $(cat "$PROG/VERSION" 2>/dev/null || echo '?')."
+  notify "Back at version $(cat "$PROG/VERSION" 2>/dev/null || echo '?')"
 }
 
 uninstall() {
   local keep_settings="$1"
-  [ -x "$DATA/framefx-panel" ] && "$DATA/framefx-panel" autostart off >/dev/null 2>&1 || true
-  stop_panel
-  rm -f "$LAYER_JSON" "$APP_LAUNCHER" "$DESKTOP_LAUNCHER"
-  if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK")" = "$DATA/framefx-panel" ]; then rm -f "$CLI_LINK"; fi
-  scrub_legacy_steamvr
-  rm -rf "$RUNTIME" "$LEGACY_CONF" "$LEGACY_STATE"
+  [ -x "$PROG/$EXE" ] && "$PROG/$EXE" autostart off >/dev/null 2>&1 || true
+  stop_app
+  app_before_uninstall
+  # The autostart unit, also when the program was already gone.
+  if [ -e "$UNIT_DIR/$UNIT" ] || [ -L "$UNIT_DIR/steamvr.service.wants/$UNIT" ]; then
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    rm -f "$UNIT_DIR/steamvr.service.wants/$UNIT" "$UNIT_DIR/$UNIT"
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  rm -f "$APP_LAUNCHER" "$DESKTOP_LAUNCHER" "$DESKTOP_DIR/$APP.desktop"
+  if [ -L "$CLI_LINK" ]; then
+    case "$(readlink "$CLI_LINK")" in "$DATA"/*) rm -f "$CLI_LINK" ;; esac
+  fi
+  app_uninstall_extra
+  rm -rf "$RUNTIME" "/tmp/$APP-$(id -u)" "$BUILD_LEFTOVERS"*
   if [ "$keep_settings" = 1 ] && [ -d "$USER_DIR" ]; then
     find "$DATA" -mindepth 1 -maxdepth 1 ! -name user -exec rm -rf {} +
-    echo "FrameFX removed. Settings kept in $USER_DIR."
+    say "$NAME removed. Settings kept in $USER_DIR."
   else
     rm -rf "$DATA"
-    echo "FrameFX removed completely."
+    say "$NAME removed completely."
   fi
-  echo "Restart SteamVR."
-  command -v notify-send >/dev/null && notify-send -i dialog-information "FrameFX" "FrameFX removed. Restart SteamVR." 2>/dev/null || true
+  # Folders the app may have been the first to create: removed only when empty.
+  rmdir "$UNIT_DIR/steamvr.service.wants" "$(dirname "$CLI_LINK")" 2>/dev/null || true
+  [ -n "$UNINSTALL_NOTE" ] && say "$UNINSTALL_NOTE"
+  notify "$NAME removed. $UNINSTALL_NOTE"
 }
 
-case "${1:-}" in
-  --uninstall)
-    uninstall "$([ "${2:-}" = "--keep-settings" ] && echo 1 || echo 0)"
-    exit 0
-    ;;
-  --disable)
-    mkdir -p "$USER_DIR"
-    touch "$USER_DIR/disable"
-    echo "Layer disabled. Restart SteamVR."
-    exit 0
-    ;;
-  --enable)
-    rm -f "$USER_DIR/disable" "$LOGS/crashguard"
-    echo "Layer enabled, crash guard reset. Restart SteamVR."
-    exit 0
-    ;;
-  "") ;;
-  *)
-    echo "usage: $0 [--uninstall [--keep-settings]|--disable|--enable]" >&2
-    exit 2
-    ;;
-esac
-
-if [ "$(uname -m)" != "aarch64" ]; then
-  echo "Warning: this is not aarch64 ($(uname -m)). The package is built for the Steam Frame." >&2
-fi
-for f in framefx-panel libVkLayer_framefx.so VkLayer_framefx.json.in icon.png update.sh; do
-  [ -f "$SRC/$f" ] || { echo "The package is missing $f" >&2; exit 1; }
+restart=0 action=install keep=0
+for arg in "$@"; do
+  case "$arg" in
+    --restart) restart=1 ;;
+    --rollback) action=rollback ;;
+    --uninstall) action=uninstall ;;
+    --keep-settings) keep=1 ;;
+    *) app_option "$arg" && exit 0
+       echo "usage: $0 [--rollback|--uninstall [--keep-settings]] [--restart]" >&2
+       exit 2 ;;
+  esac
 done
-
-stop_panel
-mkdir -p "$DATA" "$USER_DIR/presets" "$LOGS" "$(dirname "$LAYER_JSON")"
-
-# Clean up after older versions.
-scrub_legacy_steamvr
-rm -rf "$USER_DIR/shaders" "$USER_DIR/luts" "$LEGACY_STATE"
-if [ -d "$LEGACY_CONF" ]; then
-  cp -rn "$LEGACY_CONF"/. "$USER_DIR"/ 2>/dev/null || true
-  rm -rf "$LEGACY_CONF"
-fi
-
-# Program files: replace everything except user/ and logs/.
-find "$DATA" -mindepth 1 -maxdepth 1 ! -name user ! -name logs -exec rm -rf {} +
-install -m 755 "$SRC/framefx-panel" "$SRC/install.sh" "$SRC/uninstall.sh" "$SRC/probe.sh" "$SRC/update.sh" "$DATA/"
-install -m 644 "$SRC/libVkLayer_framefx.so" "$SRC/icon.png" "$DATA/"
-mkdir -p "$DATA/presets"
-install -m 644 "$SRC"/presets/*.json "$DATA/presets/"
-
-# Absolute library path: a relative one is resolved differently by loaders.
-sed "s|@FRAMEFX_LAYER_LIBRARY@|$DATA/libVkLayer_framefx.so|" "$SRC/VkLayer_framefx.json.in" > "$LAYER_JSON"
-rm -f "$LOGS/crashguard"
-write_launchers
-mkdir -p "$(dirname "$CLI_LINK")"
-ln -sfn "$DATA/framefx-panel" "$CLI_LINK"
-"$DATA/framefx-panel" --apply >/dev/null 2>&1 || true
-# "Start with the headset": rewrite the unit for this version and start it again
-# (stop_panel above also stopped the service).
-UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-if [ -e "$UNIT_DIR/steamvr.service.wants/framefx-autostart.service" ]; then
-  "$DATA/framefx-panel" autostart on >/dev/null 2>&1 || true
-fi
-
-echo
-echo "FrameFX installed: $DATA"
-echo "Restart SteamVR, then open FrameFX from the + menu. API: $CLI_LINK help"
-echo "Remove everything: bash $DATA/install.sh --uninstall (or About > Uninstall)"
+case "$action" in
+  install) install_app ;;
+  rollback) rollback ;;
+  uninstall) uninstall "$keep"; exit 0 ;;
+esac
+if [ "$restart" = 1 ]; then restart_app; fi
+exit 0

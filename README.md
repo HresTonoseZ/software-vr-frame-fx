@@ -20,7 +20,7 @@ FrameFX post-processes everything the Steam Frame shows: games, the Steam UI, pa
 - **Start with the headset**: the window opens with your settings every time the headset starts.
 - All settings are remembered between restarts.
 - A JSON API, so other apps and scripts can control FrameFX.
-- Update and uninstall from the window. No root, and uninstalling leaves nothing behind.
+- Update, roll back and uninstall from the window. No root, and uninstalling leaves nothing behind.
 
 Developer: **HresTonoseZ**
 
@@ -39,8 +39,12 @@ curl -fsSL https://raw.githubusercontent.com/HresTonoseZ/software-vr-frame-fx/ma
 Both install the [latest release](https://github.com/HresTonoseZ/software-vr-frame-fx/releases/latest).
 After that, restart SteamVR and open **FrameFX** from the **+** menu.
 
-- **Update:** About → Check for updates.
+- **Update:** About → Check for updates, or run `Install.bat` again. Your settings are kept.
+- **Roll back:** About → Go back to the previous version (kept after each update).
 - **Uninstall:** About → Uninstall, or run `Uninstall.bat` on the PC.
+
+Every download is checked against the release's `.sha256`. An update puts the new version next to the old one and
+switches over in one step, so a cut-off update leaves the old version working.
 
 ## Screenshots
 
@@ -62,6 +66,7 @@ framefx set sharpen.strength 1.2     # change one (keys as in `framefx get`)
 framefx reset                        # back to Neutral
 framefx autostart on | off           # start with the headset
 framefx update [--install]           # check releases for a newer version / install it
+framefx rollback                     # go back to the version before the last update
 ```
 
 The command is `~/.local/bin/framefx`. Every command prints one JSON object; add `--pretty` to indent it.
@@ -79,8 +84,25 @@ Processing runs while the window is open. **Start with the headset** adds a syst
 processing until the next start; the layer
 sleeps: it does no work at all.
 
-**Kill switch:** `bash ~/.local/share/framefx/install.sh --disable`.
+**Kill switch:** `bash ~/.local/share/framefx/app/install.sh --disable`.
 A crash guard also turns the layer off after three failed SteamVR starts.
+
+## Files on the headset
+
+| Path | What |
+|---|---|
+| `~/.local/share/framefx/app/` | the program; an update replaces it as a whole |
+| `~/.local/share/framefx/app.previous/` | the version before the last update, for a rollback |
+| `~/.local/share/framefx/user/` | settings |
+| `~/.local/share/framefx/logs/` | the layer's log and crash guard |
+| `~/.local/share/vulkan/implicit_layer.d/VkLayer_framefx.json` | registers the layer |
+| `~/.local/share/applications/framefx.desktop` | the **+** menu entry |
+| `~/Desktop/FrameFX.desktop` | desktop shortcut |
+| `~/.local/bin/framefx` | the API command |
+| `~/.config/systemd/user/framefx-autostart.service` | only with **Start with the headset** |
+
+Names: **FrameFX** where you read it (window, menu, shortcut), `framefx` for files, commands and services.
+No root: the read-only system partition is never touched. Uninstalling removes all of the above.
 
 ## Repository
 
@@ -102,5 +124,10 @@ updates use the latest release.
 Local builds:
 - `bash packaging/package.sh` builds natively on aarch64.
 - `packaging\build.ps1` builds with Docker.
+- `packaging\deploy.ps1 -FromSource` builds this checkout on the headset, installs it and deletes the sources and
+  the build (in `~/.cache`) afterwards, also when the build fails.
+
+The scripts in `packaging/` are the same in FrameAwake and FrameFX apart from the app's names and the part of
+`install.sh` marked as the app's own.
 
 `framefx-panel --snapshot out.png [page]` renders the window without a display.

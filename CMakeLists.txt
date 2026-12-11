@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(framefx VERSION 0.6.5 LANGUAGES C CXX)
+project(framefx VERSION 0.7.0 LANGUAGES C CXX)
 
 option(FRAMEFX_BUILD_LAYER "Build the Vulkan layer" ON)
 option(FRAMEFX_BUILD_PANEL "Build the settings panel" ON)
@@ -75,14 +75,17 @@ if(FRAMEFX_BUILD_PANEL)
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.5
     GIT_SHALLOW TRUE)
-  # OpenVR headers only, for controller haptics; the runtime library comes from
-  # the installed SteamVR and is loaded at runtime (panel/openvr_loader.cpp).
-  FetchContent_Declare(openvr
-    GIT_REPOSITORY https://github.com/ValveSoftware/openvr.git
-    GIT_TAG v2.5.1
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR headers-only)
-  FetchContent_MakeAvailable(imgui openvr)
+  # OpenVR (controller haptics): only its one header (openvr.h), downloaded and checked; the runtime
+  # library comes from the installed SteamVR and is loaded at runtime (panel/openvr_loader.cpp).
+  # The whole OpenVR repository is ~200 MB, so it is not cloned.
+  set(openvr_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/openvr")
+  if(NOT EXISTS "${openvr_SOURCE_DIR}/headers/openvr.h")
+    file(DOWNLOAD https://raw.githubusercontent.com/ValveSoftware/openvr/v2.5.1/headers/openvr.h
+      "${openvr_SOURCE_DIR}/headers/openvr.h"
+      EXPECTED_HASH SHA256=94e5545370159c85f87cd6e15dd3739f7c919fc7a6e869f5e4ed463533a07ed0
+      TLS_VERIFY ON)
+  endif()
+  FetchContent_MakeAvailable(imgui)
 
   find_package(X11 REQUIRED)
   find_library(EGL_LIB EGL REQUIRED)
@@ -120,6 +123,10 @@ if(FRAMEFX_BUILD_PANEL)
 endif()
 install(DIRECTORY presets/ DESTINATION presets FILES_MATCHING PATTERN "*.json")
 install(PROGRAMS packaging/install.sh packaging/uninstall.sh packaging/probe.sh packaging/update.sh DESTINATION .)
+# VERSION next to the program: the installer shows it, and the About page reads
+# the one in app.previous/ to offer a rollback.
+file(WRITE "${CMAKE_BINARY_DIR}/VERSION" "${PROJECT_VERSION}\n")
+install(FILES "${CMAKE_BINARY_DIR}/VERSION" DESTINATION .)
 
 # --------------------------------------------------------------- tests --
 if(FRAMEFX_BUILD_TESTS)

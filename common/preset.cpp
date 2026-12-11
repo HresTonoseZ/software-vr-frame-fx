@@ -205,13 +205,15 @@ static std::string xdg(const char* var, const char* fallback_rel) {
 }
 
 // Everything FrameFX owns lives under one folder (data_dir), so uninstalling
-// is a single rm -rf plus the layer manifest and the SteamVR registration.
+// is a single rm -rf plus the layer manifest. Same layout as FrameAwake:
+// app/ (program), app.previous/ (rollback), user/ (settings), logs/.
 std::string config_dir() { return data_dir() + "/user"; }
 std::string user_presets_dir() { return config_dir() + "/presets"; }
 std::string state_file() { return config_dir() + "/current.json"; }
 std::string kill_switch_file() { return config_dir() + "/disable"; }
 std::string log_dir() { return data_dir() + "/logs"; }
 std::string data_dir() { return xdg("XDG_DATA_HOME", ".local/share") + "/framefx"; }
+std::string program_dir() { return data_dir() + "/app"; }
 
 bool make_dirs(const std::string& path) {
   if (path.empty()) return false;

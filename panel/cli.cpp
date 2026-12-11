@@ -8,6 +8,7 @@
 //   framefx set <key> <value>            e.g. set sharpen.strength 1.2, set tone.gain 1,1,1.1
 //   framefx reset                        back to the Neutral preset
 //   framefx update [--install]           check GitHub for a newer build / install it
+//   framefx rollback                     go back to the version before the last update
 //   framefx autostart on|off             start with the headset (settings stay active while SteamVR runs)
 //   framefx service                      what autostart runs (until SteamVR stops)
 //   framefx version
@@ -77,7 +78,7 @@ struct PresetFile {
 
 std::vector<PresetFile> list_presets() {
   std::vector<PresetFile> out;
-  const std::string dirs[2] = {fxp::data_dir() + "/presets", fxp::user_presets_dir()};
+  const std::string dirs[2] = {fxp::program_dir() + "/presets", fxp::user_presets_dir()};
   for (int pass = 0; pass < 2; ++pass) {
     std::vector<std::string> names;
     if (DIR* d = opendir(dirs[pass].c_str())) {
@@ -233,6 +234,7 @@ int usage() {
       "  framefx set <key> <value>      e.g. set sharpen.strength 1.2 / set tone.gain 1,1,1.1\n"
       "  framefx reset                  back to the Neutral preset\n"
       "  framefx update [--install]     check GitHub for a newer build, or install it\n"
+      "  framefx rollback               go back to the version before the last update\n"
       "  framefx autostart on|off       start with the headset: settings stay active while SteamVR runs\n"
       "  framefx version\n"
       "\n"
@@ -254,6 +256,15 @@ int update(const Options& o) {
   for (std::string& s : a) argv.push_back(s.data());
   argv.push_back(nullptr);
   execvp("bash", argv.data());
+  return fail("cannot run bash", o);
+}
+
+// Goes back to the version kept in app.previous/ (install.sh --rollback, exec
+// for the same reason as update) and opens the window again.
+int rollback(const Options& o) {
+  const std::string script = self_dir() + "/install.sh";
+  if (access(script.c_str(), R_OK) != 0) return fail("install.sh not found next to framefx-panel", o);
+  execlp("bash", "bash", script.c_str(), "--rollback", "--restart", (char*)nullptr);
   return fail("cannot run bash", o);
 }
 
@@ -290,6 +301,7 @@ int run_cli(int argc, char** argv, fxp::Shm* shm, bool window_open) {
     return 0;
   }
   if (cmd == "update") return update(o);
+  if (cmd == "rollback") return rollback(o);
   if (cmd == "autostart") {
     if (args.size() == 2 && (args[1] == "on" || args[1] == "off")) {
       std::string err;

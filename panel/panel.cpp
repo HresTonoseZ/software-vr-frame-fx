@@ -248,7 +248,7 @@ void Panel::start_update() {
 
 void Panel::reload_presets() {
   presets_.clear();
-  const std::string dirs[2] = {fxp::data_dir() + "/presets", fxp::user_presets_dir()};
+  const std::string dirs[2] = {fxp::program_dir() + "/presets", fxp::user_presets_dir()};
   for (int pass = 0; pass < 2; ++pass) {
     std::vector<std::string> files = list_json(dirs[pass]);
     if (pass == 0)  // Neutral first among the built-ins
@@ -837,6 +837,7 @@ void Panel::page_developers() {
   command_row("framefx reset", "Back to the Neutral preset");
   command_row("framefx autostart on · off", "Start with the headset: settings stay active while SteamVR runs");
   command_row("framefx update [--install]", "Check GitHub releases for a newer version, or install it");
+  command_row("framefx rollback", "Go back to the version before the last update");
   ImGui::Dummy(ImVec2(1, 16));
   note("Path: ~/.local/bin/framefx. Exit code 0 on success, 1 on error (see \"error\"), 2 on bad usage. "
        "Add --pretty for indented JSON. Processing runs while this window is open; changes show up here at once.");
@@ -844,6 +845,16 @@ void Panel::page_developers() {
   nlohmann::json j = nlohmann::json::parse(fxp::state_to_json(state_));
   tidy(j);
   code_block(j.dump(2));
+}
+
+// The version kept in app.previous/ by the installer for a rollback ("" if none).
+// The program runs from ~/.local/share/<app>/app, so it is next to exe_dir.
+static std::string previous_version(const std::string& exe_dir) {
+  std::ifstream f(exe_dir + "/../app.previous/VERSION");
+  std::string v;
+  std::getline(f, v);
+  while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+  return v;
 }
 
 void Panel::page_about() {
@@ -874,13 +885,27 @@ void Panel::page_about() {
   } else if (button(checking ? "Checking..." : "Check for updates", false) && !checking) {
     check_update();
   }
+  const std::string previous = previous_version(exe_dir_);
+  if (!previous.empty()) {
+    section("Rollback");
+    note(("Version " + previous + " is kept from before the last update. Going back closes this window and "
+          "opens it again.").c_str());
+    if (button(("Go back to " + previous).c_str(), false)) {
+      const std::string cmd = "setsid '" + exe_dir_ + "/framefx-panel' rollback >/dev/null 2>&1 < /dev/null &";
+      if (std::system(cmd.c_str()) == 0)
+        quit_ = true;
+      else
+        toast("Could not start the rollback");
+    }
+  }
 
   section("Uninstall");
   note("Removes FrameFX and its settings from the headset. Restart SteamVR afterwards.");
   if (now_s_ < confirm_uninstall_until_s_) {
     if (button("Confirm uninstall", false, 0, true)) {
-      const std::string cmd = "setsid bash '" + exe_dir_ + "/install.sh' --uninstall >/dev/null 2>&1 < /dev/null &";
-      if (std::system(cmd.c_str()) == 0)
+      const std::string script = exe_dir_ + "/uninstall.sh";
+      const std::string cmd = "setsid bash '" + script + "' >/dev/null 2>&1 < /dev/null &";
+      if (access(script.c_str(), R_OK) == 0 && std::system(cmd.c_str()) == 0)
         quit_ = true;
       else
         toast("Could not start the uninstaller");

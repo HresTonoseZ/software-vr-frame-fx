@@ -86,7 +86,8 @@ bool write_text_file_atomic(const std::string& path, const std::string& text);
 Params make_params(const RuntimeState& s);
 
 // Directories. Everything is inside data_dir(); no trailing slashes.
-std::string data_dir();          // ~/.local/share/framefx (program files)
+std::string data_dir();          // ~/.local/share/framefx
+std::string program_dir();       // .../framefx/app (program, built-in presets; replaced on update)
 std::string config_dir();        // .../framefx/user (settings, survives updates)
 std::string user_presets_dir();  // .../framefx/user/presets
 std::string state_file();        // .../framefx/user/current.json
