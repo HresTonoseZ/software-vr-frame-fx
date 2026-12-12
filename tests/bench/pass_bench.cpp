@@ -183,6 +183,9 @@ std::vector<Case> make_cases(const std::string& presets_dir) {
   framefx::Preset sh = neutral;
   sh.sharpen.strength = 1.0f, sh.sharpen.anti_halo = 0.3f, sh.sharpen.center_weight = 0.5f;
   add("x-sharpen-only", sh, true, false);
+  framefx::Preset centre = sh;
+  centre.sharpen.center_weight = 1.0f;  // corners get no sharpening at all
+  add("x-sharpen-centre", centre, true, false);
   framefx::Preset col = by_name.count("night-light") ? by_name["night-light"] : neutral;
   col.sharpen.strength = 0, col.deband.strength = 0, col.deband.dither = 0;
   add("x-colour-only", col, true, false);
