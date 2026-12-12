@@ -75,20 +75,30 @@ void main() {
 
   vec3 c = SRC_LINEAR ? srgbEncode(raw.rgb) : raw.rgb;
 
-  // Deband: average 4 random taps if they are all close to the centre.
+  // Deband: average 4 random taps if they are all close to the centre. The
+  // first tap decides alone when it is already too far: the other three (the
+  // costly scattered reads) are then skipped. Same result, fewer reads.
   if (pc.deband > 0.0) {
     float radius = mix(4.0, 16.0, hash(uvec2(p), 1u));
     float ang = hash(uvec2(p), 2u) * 6.2831853;
     vec2 o = vec2(cos(ang), sin(ang)) * radius;
     ivec2 a = ivec2(o), b = ivec2(-o.y, o.x);
-    vec3 s0 = fetch(p + a), s1 = fetch(p - a), s2 = fetch(p + b), s3 = fetch(p - b);
-    vec3 d = max(max(abs(s0 - c), abs(s1 - c)), max(abs(s2 - c), abs(s3 - c)));
-    if (max(d.r, max(d.g, d.b)) < pc.deband * (4.0 / 255.0)) c = (s0 + s1 + s2 + s3) * 0.25;
+    float thr = pc.deband * (4.0 / 255.0);
+    vec3 s0 = fetch(p + a);
+    vec3 d0 = abs(s0 - c);
+    if (max(d0.r, max(d0.g, d0.b)) < thr) {
+      vec3 s1 = fetch(p - a), s2 = fetch(p + b), s3 = fetch(p - b);
+      vec3 d = max(max(d0, abs(s1 - c)), max(abs(s2 - c), abs(s3 - c)));
+      if (max(d.r, max(d.g, d.b)) < thr) c = (s0 + s1 + s2 + s3) * 0.25;
+    }
   }
 
   // Contrast-adaptive sharpening on the cross neighbourhood, luma only so the
   // compositor's chromatic aberration correction survives.
-  if (pc.sharpen > 0.0) {
+  // A zero centre mask (corners at full centre weight) means no change: skipped.
+  float mask = 0.0;
+  if (pc.sharpen > 0.0) mask = pc.centerWeight > 0.0 ? centerMask(p) : 1.0;
+  if (mask > 0.0) {
     vec3 n = fetch(p + ivec2(0, -1)), s = fetch(p + ivec2(0, 1));
     vec3 e = fetch(p + ivec2(1, 0)), w = fetch(p + ivec2(-1, 0));
     vec3 mn = min(c, min(min(n, s), min(e, w)));
@@ -107,7 +117,6 @@ void main() {
       float lmax = max(lc, max(max(ln, lsS), max(le, lw)));
       ls = mix(ls, clamp(ls, lmin, lmax), pc.antiHalo);
     }
-    float mask = pc.centerWeight > 0.0 ? centerMask(p) : 1.0;
     c += vec3((ls - lc) * mask);
   }
 
