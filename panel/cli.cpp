@@ -141,8 +141,8 @@ json status_json(fxp::Shm* shm, const fxp::RuntimeState& s, bool window_open) {
   fxp::Stats st;
   if (shm && fxp::seq_read(shm->stats, st) && st.status != fxp::kLayerNotSeen) {
     const double age = double(fxp::monotonic_ns() - st.update_ns) / 1e9;
-    const char* names[] = {"not_started", "active", "passthrough", "error", "sleeping"};
-    layer["status"] = st.status <= 4 ? names[st.status] : "unknown";
+    const char* names[] = {"not_started", "active", "passthrough", "error", "sleeping", "idle"};
+    layer["status"] = st.status <= 5 ? names[st.status] : "unknown";
     layer["presenting"] = age <= 1.5;
     layer["gpu_ms"] = std::round(double(st.gpu_ms) * 1000.0) / 1000.0;
     layer["width"] = st.width;

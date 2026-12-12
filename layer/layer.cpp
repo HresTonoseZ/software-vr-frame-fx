@@ -1,16 +1,24 @@
 // VkLayer_framefx: post-processes the final frame of SteamVR's vrcompositor.
 //
 // How it works
-//  * vkCreateSwapchainKHR: the real swapchain is created as usual, but the
-//    compositor is handed "shadow" images of the same format/size instead of
-//    the real ones (same idea as vkBasalt's fake swapchain images).
+//  * vkCreateSwapchainKHR picks one of two set-ups for the swapchain, once:
+//    - in place (FrameFX not set to process at SteamVR start): the compositor
+//      renders into the real swapchain images. Processing copies the frame to
+//      a scratch image and draws the result back. With Processing off there is
+//      no GPU work at all.
+//    - shadow (FrameFX starts with the headset and processes): the compositor
+//      is handed "shadow" images of the same format/size instead of the real
+//      ones (same idea as vkBasalt's fake swapchain images). The pass reads the
+//      shadow image and writes the real one: no copy, about 0.5 ms of GPU less
+//      per frame. With Processing off, a plain copy moves the frame across.
+//    FRAMEFX_MODE=inplace|shadow forces one (tests).
 //  * The layer watches the compositor's command recording (render passes,
-//    dynamic rendering, barriers) to know which command buffers finish a
-//    shadow image for presentation.
-//  * vkQueueSubmit: our full-screen pass (shadow -> real image) is appended to
-//    the SAME batch as the compositor's frame. No extra submit, no extra
-//    semaphore hop, so the compositor's frame timing is not disturbed
-//    ("injected" mode).
+//    dynamic rendering, barriers) to know which command buffers finish an
+//    image for presentation.
+//  * vkQueueSubmit: our full-screen pass is appended to the SAME batch as the
+//    compositor's frame. No extra submit, no extra semaphore hop, so the
+//    compositor's frame timing is not disturbed ("injected" mode).
+//  * Settings that change nothing (Neutral) mean no pass at all.
 //  * vkQueuePresentKHR: an injected frame is presented untouched. If a frame
 //    could not be matched, the pass runs as a separate submit right before
 //    present ("separate" mode, the fallback).
@@ -55,6 +63,7 @@ namespace fx {
 constexpr uint32_t kRing = 8;
 constexpr uint64_t kGuardResetFrames = 900;
 constexpr int kGuardMaxStarts = 3;
+constexpr uint64_t kTimeEvery = 16;  // GPU timestamps on one frame in 16 (they stall the pipeline a little)
 
 struct PushConstants {
   int32_t width, height;
@@ -70,9 +79,18 @@ struct InstanceData {
 
 enum class Inject { None, Injected, Dirty };
 
+// What a frame needs, from the settings (see refresh_params).
+enum class Work {
+  Off,      // FrameFX closed or Processing off
+  Idle,     // Processing on, but the settings change nothing
+  Process,  // run the pass
+};
+
 struct Slot {
   VkImage real = VK_NULL_HANDLE;
-  VkImage shadow = VK_NULL_HANDLE;  // scratch copy of the frame, the pass reads it
+  // The image the pass reads: a scratch copy of the frame (in place), or the
+  // image the compositor renders into (shadow mode).
+  VkImage shadow = VK_NULL_HANDLE;
   VkDeviceMemory shadow_mem = VK_NULL_HANDLE;
   VkImageView shadow_view = VK_NULL_HANDLE;
   VkImageView real_view = VK_NULL_HANDLE;
@@ -104,6 +122,7 @@ struct Swapchain {
   VkExtent2D extent{};
   int eyes = 1;
   bool src_linear = false, dst_linear = false;
+  bool shadow_mode = false;  // the compositor renders into Slot::shadow (see the top of this file)
   VkRenderPass rp = VK_NULL_HANDLE;
   VkPipeline pipe = VK_NULL_HANDLE;
   VkDescriptorPool dpool = VK_NULL_HANDLE;
@@ -574,7 +593,9 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   auto& d = dv->d;
   VkDevice dev = dv->device;
 
-  // Scratch image: a copy of the compositor's frame for the pass to sample.
+  // The image the pass samples: a scratch copy of the compositor's frame (in
+  // place), or the image the compositor renders into (shadow mode, so it gets
+  // every usage the compositor asked for).
   const bool mutable_fmt =
       src_view_format != sc.format || (ci.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
   std::vector<VkFormat> view_formats;
@@ -601,8 +622,17 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (sc.shadow_mode) {
+    ii.usage = ci.imageUsage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ii.sharingMode = ci.imageSharingMode;
+    if (ci.imageSharingMode == VK_SHARING_MODE_CONCURRENT) {
+      ii.queueFamilyIndexCount = ci.queueFamilyIndexCount;
+      ii.pQueueFamilyIndices = ci.pQueueFamilyIndices;
+    }
+  } else {
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  }
   ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   FX_CHECK(d.CreateImage(dev, &ii, nullptr, &s.shadow));
   if (!create_image_memory(dv, s.shadow, &s.shadow_mem)) return false;
@@ -718,10 +748,11 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
 
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
-    for (Slot& s : sc.slots) dv->shadow_images[s.real] = &s;  // the compositor renders into these
+    for (Slot& s : sc.slots) dv->shadow_images[sc.shadow_mode ? s.shadow : s.real] = &s;  // the compositor renders into these
   }
-  log_msg("managing swapchain %ux%u format %d (%u images, eyes=%d, src_linear=%d dst_linear=%d)", sc.extent.width,
-          sc.extent.height, int(sc.format), n, sc.eyes, int(sc.src_linear), int(sc.dst_linear));
+  log_msg("managing swapchain %ux%u format %d (%u images, eyes=%d, src_linear=%d dst_linear=%d, %s)", sc.extent.width,
+          sc.extent.height, int(sc.format), n, sc.eyes, int(sc.src_linear), int(sc.dst_linear),
+          sc.shadow_mode ? "shadow images" : "in place");
   return true;
 }
 
@@ -777,7 +808,7 @@ static void image_barrier(DeviceData* dv, VkCommandBuffer cmd, VkImage img, VkIm
   dv->d.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
-// Records the post-process pass for one slot, in place on the swapchain image (PRESENT_SRC -> PRESENT_SRC).
+// Records the post-process pass for one slot. Every image it touches ends in PRESENT_SRC.
 static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last, uint32_t ring_idx, bool timed) {
   auto& d = dv->d;
   VkCommandBuffer cmd = s.cmd;
@@ -806,24 +837,34 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
     s.lut_ready = true;
   }
 
-  // The compositor rendered into the swapchain image and left it in PRESENT_SRC.
-  // Copy it to the scratch image, then draw the processed frame back into it.
-  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT);
-  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-  VkImageCopy copy{};
-  copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  copy.extent = {sc.extent.width, sc.extent.height, 1};
-  d.CmdCopyImage(cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                 &copy);
-  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_SHADER_READ_BIT);
-  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  if (sc.shadow_mode) {
+    // The compositor rendered into the shadow image and left it in PRESENT_SRC
+    // (it thinks it is the swapchain image). This barrier also orders us after
+    // its rendering. The render pass discards the real image (UNDEFINED) and
+    // writes every pixel of it.
+    image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_SHADER_READ_BIT);
+  } else {
+    // The compositor rendered into the swapchain image and left it in PRESENT_SRC.
+    // Copy it to the scratch image, then draw the processed frame back into it.
+    image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_ACCESS_TRANSFER_READ_BIT);
+    image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy copy{};
+    copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.extent = {sc.extent.width, sc.extent.height, 1};
+    d.CmdCopyImage(cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &copy);
+    image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_SHADER_READ_BIT);
+    image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  }
 
   VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rbi.renderPass = sc.rp;
@@ -839,7 +880,39 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
   d.CmdDraw(cmd, 3, 1, 0, 0);
   d.CmdEndRenderPass(cmd);
 
+  // Shadow mode: hand the shadow image back in the layout the compositor expects.
+  if (sc.shadow_mode)
+    image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+
   if (last && timed) d.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dv->queries, ring_idx * 2 + 1);
+  FX_CHECK(d.EndCommandBuffer(cmd));
+  return true;
+}
+
+// Shadow mode with nothing to process: moves the compositor's frame to the real
+// image unchanged (a plain copy, the cheapest way across).
+static bool record_copy(DeviceData* dv, Swapchain& sc, Slot& s) {
+  auto& d = dv->d;
+  VkCommandBuffer cmd = s.cmd;
+  FX_CHECK(d.ResetCommandBuffer(cmd, 0));
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  FX_CHECK(d.BeginCommandBuffer(cmd, &bi));
+  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+  VkImageCopy copy{};
+  copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.extent = {sc.extent.width, sc.extent.height, 1};
+  d.CmdCopyImage(cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.real, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                 &copy);
+  image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+  image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
   FX_CHECK(d.EndCommandBuffer(cmd));
   return true;
 }
@@ -857,7 +930,7 @@ static uint32_t next_ring_entry(DeviceData* dv) {
                                     VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
           ts[1] > ts[0]) {
         const float ms = float(double(ts[1] - ts[0]) * dv->props.limits.timestampPeriod / 1.0e6);
-        dv->gpu_ms = dv->gpu_ms == 0.0f ? ms : dv->gpu_ms * 0.95f + ms * 0.05f;
+        dv->gpu_ms = dv->gpu_ms == 0.0f ? ms : dv->gpu_ms * 0.8f + ms * 0.2f;  // one sample in kTimeEvery frames
       }
     }
     dv->d.ResetFences(dv->device, 1, &e.fence);
@@ -1238,30 +1311,37 @@ static Swapchain* swapchain_of(DeviceData* dv, Slot* s) {
 // it. Returns the command buffers to append. Call with mtx held.
 static std::vector<VkCommandBuffer> plan_injection(DeviceData* dv,
                                                    const std::vector<std::pair<Slot*, VkImageLayout>>& touched,
-                                                   uint32_t ring_idx, bool timed, bool* first_flag,
+                                                   Work work, uint32_t ring_idx, bool timed, bool* first_flag,
                                                    std::vector<Slot*>& injected) {
   std::vector<VkCommandBuffer> extra;
   for (const auto& t : touched) {
     Slot* s = t.first;
+    Swapchain* sc = swapchain_of(dv, s);
+    if (!sc) continue;
+    if (work != Work::Process && !sc->shadow_mode) continue;  // in place and off: nothing to do
     if (t.second != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || s->inject != Inject::None) {
       s->inject = Inject::Dirty;  // drawn again or not finished here: present handles it
       continue;
     }
-    Swapchain* sc = swapchain_of(dv, s);
-    if (!sc) continue;
     wait_slot(dv, *s);
     if (!ensure_cmd(dv, *s)) {
       s->inject = Inject::Dirty;
       continue;
     }
-    if (framefx::lut_read_if_new(g_shm, s->lut_gen, static_cast<uint16_t*>(s->staging_ptr))) s->lut_upload = true;
-    // Only the first pass of a submit is timed: one query pair per ring entry.
-    const bool time_this = timed && *first_flag;
-    if (!record(dv, *sc, *s, time_this, time_this, ring_idx, time_this)) {
+    bool ok;
+    if (work == Work::Process) {
+      if (framefx::lut_read_if_new(g_shm, s->lut_gen, static_cast<uint16_t*>(s->staging_ptr))) s->lut_upload = true;
+      // Only the first pass of a submit is timed: one query pair per ring entry.
+      const bool time_this = timed && *first_flag;
+      ok = record(dv, *sc, *s, time_this, time_this, ring_idx, time_this);
+      if (ok && time_this) *first_flag = false;
+    } else {
+      ok = record_copy(dv, *sc, *s);
+    }
+    if (!ok) {
       s->inject = Inject::Dirty;
       continue;
     }
-    *first_flag = false;
     extra.push_back(s->cmd);
     injected.push_back(s);
   }
@@ -1274,10 +1354,11 @@ static void mark_dirty(std::vector<std::vector<std::pair<Slot*, VkImageLayout>>>
 }
 
 static void finish_injection(DeviceData* dv, VkQueue queue, RingEntry& ring, uint32_t ring_idx, bool timed,
-                             const std::vector<Slot*>& injected) {
+                             bool fence_in_batch, const std::vector<Slot*>& injected) {
   // `timed` means the first injected pass carried the timestamp pair.
-  // An empty submit with our fence signals once all work queued so far is done.
-  if (dv->d.QueueSubmit(queue, 0, nullptr, ring.fence) == VK_SUCCESS) {
+  // Our fence rode on the compositor's submit when it had none of its own;
+  // otherwise an empty submit with it signals once all work queued so far is done.
+  if (fence_in_batch || dv->d.QueueSubmit(queue, 0, nullptr, ring.fence) == VK_SUCCESS) {
     ring.submitted = true;
     ring.timed = timed;
   }
@@ -1288,13 +1369,25 @@ static void finish_injection(DeviceData* dv, VkQueue queue, RingEntry& ring, uin
   }
 }
 
-// Reads the latest settings. False when there is nothing to do: FrameFX closed or
-// Processing off. Then the compositor's frames go out untouched, with no GPU work.
-static bool refresh_params(DeviceData* dv) {
+// Reads the latest settings and says what frames need. Unless it is Process, the
+// compositor's frames go out untouched: with no GPU work at all in place, with a
+// plain copy in shadow mode.
+static Work refresh_params(DeviceData* dv) {
   framefx::Params p;
   if (framefx::seq_read(g_shm->params, p)) dv->params = p;
   if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;
-  return (dv->params.flags & framefx::kFlagEnabled) != 0;
+  const framefx::Params& q = dv->params;
+  if (!(q.flags & framefx::kFlagEnabled)) return Work::Off;
+  // Exactly the stages the shader would run: none of them changes a pixel.
+  if ((q.flags & framefx::kFlagLutIdentity) && q.sharpen_strength <= 0 && q.deband_strength <= 0 && q.dither <= 0)
+    return Work::Idle;
+  return Work::Process;
+}
+
+static bool any_shadow(const DeviceData* dv) {
+  for (const auto& kv : dv->swapchains)
+    if (kv.second->shadow_mode) return true;
+  return false;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
@@ -1303,7 +1396,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
   if (!dv->active) return dv->d.QueueSubmit(queue, count, submits, fence);
 
   std::unique_lock<std::mutex> l(dv->mtx);
-  if (dv->swapchains.empty() || !refresh_params(dv)) {
+  const Work work = dv->swapchains.empty() ? Work::Off : refresh_params(dv);
+  if (dv->swapchains.empty() || (work != Work::Process && !any_shadow(dv))) {
     l.unlock();
     return dv->d.QueueSubmit(queue, count, submits, fence);
   }
@@ -1327,7 +1421,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
 
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
-  const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
+  const bool timed = work == Work::Process && dv->frames % kTimeEvery == 0 && dv->queries &&
+                     dv->families[family].timestampValidBits > 0;
 
   std::vector<VkSubmitInfo> mod(submits, submits + count);
   std::vector<std::vector<VkCommandBuffer>> cmd_lists(count);
@@ -1336,7 +1431,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
   bool first = true;
   for (uint32_t b = 0; b < count; ++b) {
     if (touched[b].empty()) continue;
-    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], ring_idx, timed, &first, injected);
+    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], work, ring_idx, timed, &first, injected);
     if (extra.empty()) continue;
     cmd_lists[b].assign(submits[b].pCommandBuffers, submits[b].pCommandBuffers + submits[b].commandBufferCount);
     cmd_lists[b].insert(cmd_lists[b].end(), extra.begin(), extra.end());
@@ -1349,8 +1444,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count,
     mod[b].pWaitDstStageMask = stage_lists[b].empty() ? nullptr : stage_lists[b].data();
   }
 
-  VkResult r = dv->d.QueueSubmit(queue, count, mod.data(), fence);
-  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed, injected);
+  const bool own_fence = fence == VK_NULL_HANDLE && !injected.empty();
+  VkResult r = dv->d.QueueSubmit(queue, count, mod.data(), own_fence ? ring.fence : fence);
+  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed && !first, own_fence, injected);
   return r;
 }
 
@@ -1360,7 +1456,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
   if (!dv->active) return dv->d.QueueSubmit2(queue, count, submits, fence);
 
   std::unique_lock<std::mutex> l(dv->mtx);
-  if (dv->swapchains.empty() || !refresh_params(dv)) {
+  const Work work = dv->swapchains.empty() ? Work::Off : refresh_params(dv);
+  if (dv->swapchains.empty() || (work != Work::Process && !any_shadow(dv))) {
     l.unlock();
     return dv->d.QueueSubmit2(queue, count, submits, fence);
   }
@@ -1387,7 +1484,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
 
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
-  const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
+  const bool timed = work == Work::Process && dv->frames % kTimeEvery == 0 && dv->queries &&
+                     dv->families[family].timestampValidBits > 0;
 
   std::vector<VkSubmitInfo2> mod(submits, submits + count);
   std::vector<std::vector<VkCommandBufferSubmitInfo>> cmd_lists(count);
@@ -1396,7 +1494,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
   bool first = true;
   for (uint32_t b = 0; b < count; ++b) {
     if (touched[b].empty()) continue;
-    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], ring_idx, timed, &first, injected);
+    std::vector<VkCommandBuffer> extra = plan_injection(dv, touched[b], work, ring_idx, timed, &first, injected);
     if (extra.empty()) continue;
     cmd_lists[b].assign(submits[b].pCommandBufferInfos,
                         submits[b].pCommandBufferInfos + submits[b].commandBufferInfoCount);
@@ -1413,12 +1511,31 @@ static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t count
     mod[b].pWaitSemaphoreInfos = wait_lists[b].empty() ? nullptr : wait_lists[b].data();
   }
 
-  VkResult r = dv->d.QueueSubmit2(queue, count, mod.data(), fence);
-  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed, injected);
+  const bool own_fence = fence == VK_NULL_HANDLE && !injected.empty();
+  VkResult r = dv->d.QueueSubmit2(queue, count, mod.data(), own_fence ? ring.fence : fence);
+  if (r == VK_SUCCESS && !injected.empty()) finish_injection(dv, queue, ring, ring_idx, timed && !first, own_fence, injected);
   return r;
 }
 
 // ---- swapchain ----
+
+// Shadow images or in place, decided once per swapchain (see the top of this file).
+// Shadow images when FrameFX will process: it does already, or it starts with
+// the headset and its saved settings process.
+static bool choose_shadow_mode() {
+  if (const char* m = std::getenv("FRAMEFX_MODE"); m && *m) return std::strcmp(m, "shadow") == 0;
+  if (framefx::processing_wanted(g_shm)) {
+    framefx::Params p;
+    if (framefx::seq_read(g_shm->params, p) && (p.flags & framefx::kFlagEnabled)) {
+      const bool nothing = (p.flags & framefx::kFlagLutIdentity) && p.sharpen_strength <= 0 &&
+                           p.deband_strength <= 0 && p.dither <= 0;
+      if (!nothing) return true;
+    }
+  }
+  if (access(framefx::autostart_link().c_str(), F_OK) != 0) return false;
+  const framefx::RuntimeState s = framefx::load_state_or_default();
+  return s.enabled && !framefx::changes_nothing(s.preset);
+}
 
 static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* ci,
                                                          const VkAllocationCallbacks* alloc, VkSwapchainKHR* out) {
@@ -1427,9 +1544,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const 
       access(framefx::kill_switch_file().c_str(), F_OK) == 0)
     return dv->d.CreateSwapchainKHR(device, ci, alloc, out);
 
+  const bool shadow = choose_shadow_mode();
   VkSwapchainCreateInfoKHR mod = *ci;
-  // The pass copies the frame out (TRANSFER_SRC) and draws it back (COLOR_ATTACHMENT).
-  mod.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  // The pass draws into the real images (COLOR_ATTACHMENT). In place it first
+  // copies the frame out (TRANSFER_SRC); in shadow mode a frame that is not
+  // processed is copied in (TRANSFER_DST).
+  mod.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                    (shadow ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
   VkResult r = dv->d.CreateSwapchainKHR(device, &mod, alloc, out);
   if (r != VK_SUCCESS) return r;
 
@@ -1442,6 +1563,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const 
   sc->handle = *out;
   sc->format = ci->imageFormat;
   sc->extent = ci->imageExtent;
+  sc->shadow_mode = shadow;
 
   std::lock_guard<std::mutex> l(dv->mtx);
   if (!build_swapchain(dv, *sc, *ci, real)) {
@@ -1469,6 +1591,25 @@ static VKAPI_ATTR void VKAPI_CALL DestroySwapchainKHR(VkDevice device, VkSwapcha
   dv->d.DestroySwapchainKHR(device, swapchain, alloc);
 }
 
+// Shadow mode: the compositor gets the shadow images instead of the real ones.
+static VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t* count,
+                                                            VkImage* images) {
+  DeviceData* dv = get_device(key(device));
+  std::lock_guard<std::mutex> l(dv->mtx);
+  auto it = dv->swapchains.find(swapchain);
+  if (it == dv->swapchains.end() || !it->second->shadow_mode)
+    return dv->d.GetSwapchainImagesKHR(device, swapchain, count, images);
+  const auto& slots = it->second->slots;
+  if (!images) {
+    *count = uint32_t(slots.size());
+    return VK_SUCCESS;
+  }
+  const uint32_t n = std::min<uint32_t>(*count, uint32_t(slots.size()));
+  for (uint32_t i = 0; i < n; ++i) images[i] = slots[i].shadow;
+  *count = n;
+  return n < slots.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
 static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresentInfoKHR* pi) {
   std::unique_lock<std::mutex> l(dv->mtx);
   std::vector<std::pair<Swapchain*, Slot*>> work;
@@ -1482,27 +1623,28 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
     return dv->d.QueuePresentKHR(queue, pi);
   }
 
-  // Fast path: every image was already processed inside the compositor's submit.
+  const Work what = refresh_params(dv);
+
+  // Fast path: every image was already handled inside the compositor's submit.
+  // In place with nothing to process, the frame goes out as the compositor drew it.
   std::vector<std::pair<Swapchain*, Slot*>> todo;
   for (auto& w : work)
-    if (w.second->inject != Inject::Injected) todo.push_back(w);
+    if (w.second->inject != Inject::Injected && (what == Work::Process || w.first->shadow_mode)) todo.push_back(w);
   for (auto& w : work) w.second->inject = Inject::None;
 
   dv->frames += 1;
   if (dv->frames == kGuardResetFrames) write_guard(0);
 
-  if (!refresh_params(dv)) {  // off: the frame goes out as the compositor drew it
+  if (what != Work::Process) {
     const uint64_t now = framefx::monotonic_ns();
     if (now - dv->sleep_status_ns >= 250000000ull) {
       dv->sleep_status_ns = now;
-      write_status(framefx::kLayerSleeping);
+      write_status(what == Work::Idle ? framefx::kLayerIdle : framefx::kLayerSleeping);
     }
-    l.unlock();
-    return dv->d.QueuePresentKHR(queue, pi);
   }
 
   if (todo.empty()) {
-    publish_stats(dv, *work[0].first, framefx::kPassInjected);
+    if (what == Work::Process) publish_stats(dv, *work[0].first, framefx::kPassInjected);
     l.unlock();
     return dv->d.QueuePresentKHR(queue, pi);
   }
@@ -1515,7 +1657,8 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
   }
   const uint32_t ring_idx = next_ring_entry(dv);
   RingEntry& ring = dv->ring[ring_idx];
-  const bool timed = dv->queries && dv->families[family].timestampValidBits > 0;
+  const bool timed = what == Work::Process && dv->frames % kTimeEvery == 0 && dv->queries &&
+                     dv->families[family].timestampValidBits > 0;
 
   std::vector<VkCommandBuffer> cmds;
   std::vector<VkSemaphore> signals;
@@ -1527,8 +1670,14 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
       l.unlock();
       return dv->d.QueuePresentKHR(queue, pi);
     }
-    if (framefx::lut_read_if_new(g_shm, s.lut_gen, static_cast<uint16_t*>(s.staging_ptr))) s.lut_upload = true;
-    if (!record(dv, sc, s, i == 0, i + 1 == todo.size(), ring_idx, timed)) {
+    bool ok;
+    if (what == Work::Process) {
+      if (framefx::lut_read_if_new(g_shm, s.lut_gen, static_cast<uint16_t*>(s.staging_ptr))) s.lut_upload = true;
+      ok = record(dv, sc, s, i == 0, i + 1 == todo.size(), ring_idx, timed);
+    } else {
+      ok = record_copy(dv, sc, s);
+    }
+    if (!ok) {
       l.unlock();
       return dv->d.QueuePresentKHR(queue, pi);
     }
@@ -1559,7 +1708,7 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
   VkPresentInfoKHR out = *pi;
   out.waitSemaphoreCount = uint32_t(signals.size());
   out.pWaitSemaphores = signals.data();
-  publish_stats(dv, *work[0].first, framefx::kPassSeparate);
+  if (what == Work::Process) publish_stats(dv, *work[0].first, framefx::kPassSeparate);
   l.unlock();
   return dv->d.QueuePresentKHR(queue, &out);
 }
@@ -1648,6 +1797,7 @@ static const Hook kDeviceHooks[] = {
     {"vkGetDeviceQueue2", FX_FN(GetDeviceQueue2), true},
     {"vkCreateSwapchainKHR", FX_FN(CreateSwapchainKHR), false},
     {"vkDestroySwapchainKHR", FX_FN(DestroySwapchainKHR), false},
+    {"vkGetSwapchainImagesKHR", FX_FN(GetSwapchainImagesKHR), false},
     {"vkQueuePresentKHR", FX_FN(QueuePresentKHR), false},
     {"vkQueueSubmit", FX_FN(QueueSubmit), false},
     {"vkQueueSubmit2", FX_FN(QueueSubmit2), false},

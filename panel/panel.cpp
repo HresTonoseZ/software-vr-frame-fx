@@ -448,10 +448,13 @@ std::string Panel::status_line(bool* ok) const {
     *ok = !state_.enabled;
     return state_.enabled ? "Starting..." : "Off · no GPU load";
   }
+  if (st.status == fxp::kLayerIdle && double(fxp::monotonic_ns() - st.update_ns) / 1e9 <= 1.5)
+    return *ok = true, std::string("Running · these settings change nothing, no pass");
   if (double(fxp::monotonic_ns() - st.update_ns) / 1e9 > 1.5) return "The compositor is not presenting frames";
   *ok = true;
+  // One decimal: the line (and so the window) only redraws when the load really changes.
   char buf[160];
-  std::snprintf(buf, sizeof(buf), "Running · %.2f ms GPU%s", st.gpu_ms,
+  std::snprintf(buf, sizeof(buf), "Running · %.1f ms GPU%s", st.gpu_ms,
                 st.pass_mode == fxp::kPassSeparate ? " · fallback mode" : "");
   return buf;
 }

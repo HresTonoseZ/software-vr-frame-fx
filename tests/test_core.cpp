@@ -208,6 +208,40 @@ static void test_shm() {
   CHECK(std::system(cmd.c_str()) == 0);
 }
 
+// What the layer skips: nothing to do for Neutral, no LUT for colour-neutral settings.
+static void test_skip_flags() {
+  Preset n;
+  CHECK(colour_is_neutral(n));
+  CHECK(changes_nothing(n));
+  RuntimeState s;
+  s.preset = n;
+  CHECK((make_params(s).flags & kFlagLutIdentity) != 0);
+
+  Preset sharp = n;
+  sharp.sharpen.strength = 0.5f;
+  CHECK(colour_is_neutral(sharp));
+  CHECK(!changes_nothing(sharp));
+  Preset dith = n;
+  dith.deband.dither = 0.3f;
+  CHECK(!changes_nothing(dith));
+  Preset deb = n;
+  deb.deband.strength = 0.3f;
+  CHECK(!changes_nothing(deb));
+  Preset warm = n;
+  warm.color.temperature = 0.2f;
+  CHECK(!colour_is_neutral(warm));
+  CHECK(!changes_nothing(warm));
+  s.preset = warm;
+  CHECK((make_params(s).flags & kFlagLutIdentity) == 0);
+  Preset lift = n;
+  lift.tone.lift[1] = 0.01f;
+  CHECK(!colour_is_neutral(lift));
+  // Centre weight and anti-halo do nothing without sharpening.
+  Preset knobs = n;
+  knobs.sharpen.center_weight = 0.7f, knobs.sharpen.anti_halo = 0.5f;
+  CHECK(changes_nothing(knobs));
+}
+
 int main() {
   test_half();
   test_srgb_roundtrip();
@@ -216,6 +250,7 @@ int main() {
   test_presets_load_and_roundtrip();
   test_state_roundtrip();
   test_shm();
+  test_skip_flags();
   if (g_failed) {
     std::printf("%d check(s) failed\n", g_failed);
     return 1;

@@ -19,6 +19,7 @@ constexpr size_t kLutTexels = size_t(kLutSize) * kLutSize * kLutSize;
 enum ParamFlags : uint32_t {
   kFlagEnabled = 1u << 0,      // 0 = passthrough
   kFlagBypassRight = 1u << 1,  // A/B: leave the right half (right eye) untouched
+  kFlagLutIdentity = 1u << 2,  // every colour control neutral: the shader skips the LUT
 };
 
 // Per-frame parameters consumed by the shader. Plain floats, no pointers.
@@ -37,6 +38,7 @@ enum LayerStatus : uint32_t {
   kLayerPassthrough = 2,  // kill switch or crash guard: no processing
   kLayerError = 3,        // setup failed for the current swapchain
   kLayerSleeping = 4,     // FrameFX closed or Processing off: no work at all
+  kLayerIdle = 5,         // Processing on, but the settings change nothing: no pass
 };
 
 // How the last frame was processed (see layer.cpp).
