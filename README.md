@@ -85,8 +85,12 @@ draws into images of FrameFX's own and the pass writes the real ones: no copy, a
 compositor. Otherwise the compositor draws into the real images and the pass copies the frame out first; then
 Processing off costs nothing at all. Settings that change nothing (Neutral) skip the pass in both.
 
-`tests/bench` runs the layer on the headset's GPU with a test picture: every preset must give the same image, pixel
-for pixel, as the version before a change, and it reports the GPU time. `tests/bench/measure_live.sh` measures the
+The colour maths runs in half precision (pixels within 1–3 levels of 255 of full precision, not visible), and
+the black corners outside the lenses (about 30% of the frame, found by a small scan of the compositor's frame) are
+copied as they are instead of processed.
+
+`tests/bench` runs the layer on the headset's GPU with a test picture: it compares every preset's image, pixel for
+pixel, with the version before a change, and it reports the GPU time. `tests/bench/measure_live.sh` measures the
 real compositor load.
 
 Processing runs while the window is open. **Start with the headset** adds a systemd user service that is bound to

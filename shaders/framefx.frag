@@ -9,6 +9,7 @@
 // precision (tests/bench). The noise hash and the deband tap positions stay in
 // full precision, so the pattern is the same.
 precision mediump float;
+precision highp int;  // integer maths (hash, indices) stays exact
 
 // SRC_LINEAR: the source view returns linear values (float formats).
 // DST_LINEAR: the target view encodes on write (sRGB or float formats).
@@ -18,6 +19,14 @@ layout(constant_id = 2) const int LUT_SIZE = 33;
 
 layout(set = 0, binding = 0) uniform sampler2D srcTex;
 layout(set = 0, binding = 1) uniform sampler3D lutTex;
+// Lit span of every row and eye (shaders/lens_scan.comp): what the lenses show.
+layout(set = 0, binding = 2) readonly buffer Spans {
+  uint valid;
+  uint v[];  // lo[height * eyes], then hi[height * eyes]
+} spans;
+// Pixels this far outside a row's lit span are left as they are. The margin
+// covers the deband reach, so the edge of the picture is processed as before.
+const int LENS_MARGIN = 16;
 
 layout(push_constant) uniform PC {
   ivec2 size;
@@ -69,9 +78,21 @@ void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 raw = texelFetch(srcTex, p, 0);
 
-  // Passthrough (processing off, or the A/B half): no decode/encode round trip
-  // beyond what the target format needs.
-  if ((pc.flags & 1u) == 0u || ((pc.flags & 2u) != 0u && p.x >= pc.size.x / 2)) {
+  // Outside what the lenses show (pure black there): nothing to do.
+  bool outside = false;
+  if (spans.valid != 0u) {
+    int eyes = max(pc.eyes, 1);
+    int view = pc.size.x / eyes;
+    int eye = min(p.x / view, eyes - 1);
+    int lx = p.x - eye * view;
+    uint i = uint(p.y * eyes + eye);
+    uint lo = spans.v[i], hi = spans.v[uint(pc.size.y * eyes) + i];
+    outside = lo > hi || lx + LENS_MARGIN < int(lo) || lx > int(hi) + LENS_MARGIN;
+  }
+
+  // Passthrough (processing off, the A/B half, or outside the lenses): no
+  // decode/encode round trip beyond what the target format needs.
+  if (outside || (pc.flags & 1u) == 0u || ((pc.flags & 2u) != 0u && p.x >= pc.size.x / 2)) {
     vec3 o = raw.rgb;
     if (DST_LINEAR && !SRC_LINEAR) o = srgbDecode(o);
     if (!DST_LINEAR && SRC_LINEAR) o = srgbEncode(o);

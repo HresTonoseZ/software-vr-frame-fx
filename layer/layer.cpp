@@ -20,6 +20,10 @@
 //    compositor's frame timing is not disturbed ("injected" mode).
 //  * Settings that change nothing (Neutral) mean no pass at all: the pass would
 //    leave every pixel as it is (checked with tests/bench).
+//  * Lens area: on one frame in 30 a small compute scan (shaders/lens_scan.comp)
+//    records which part of every row the compositor fills (the rest is pure
+//    black, outside the lenses; about 30% of the frame on the Steam Frame).
+//    The pass copies those black pixels as they are instead of processing them.
 //  * vkQueuePresentKHR: an injected frame is presented untouched. If a frame
 //    could not be matched, the pass runs as a separate submit right before
 //    present ("separate" mode, the fallback).
@@ -56,6 +60,7 @@
 
 #include "framefx_frag_spv.h"
 #include "fullscreen_vert_spv.h"
+#include "lens_scan_comp_spv.h"
 
 #define FX_EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -64,7 +69,10 @@ namespace fx {
 constexpr uint32_t kRing = 8;
 constexpr uint64_t kGuardResetFrames = 900;
 constexpr int kGuardMaxStarts = 3;
+constexpr uint64_t kScanEvery = 30;  // lens-area scan (shaders/lens_scan.comp) on one frame in 30
 constexpr uint64_t kTimeEvery = 16;  // GPU timestamps on one frame in 16 (they stall the pipeline a little)
+
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 struct PushConstants {
   int32_t width, height;
@@ -127,6 +135,11 @@ struct Swapchain {
   VkRenderPass rp = VK_NULL_HANDLE;
   VkPipeline pipe = VK_NULL_HANDLE;
   VkDescriptorPool dpool = VK_NULL_HANDLE;
+  // Lit span per row and eye (shaders/lens_scan.comp), shared by every slot.
+  VkBuffer spans = VK_NULL_HANDLE;
+  VkDeviceMemory spans_mem = VK_NULL_HANDLE;
+  VkDeviceSize spans_size = 0;
+  bool spans_cleared = false;  // the buffer holds "nothing lit yet, no scan yet"
   std::vector<Slot> slots;
 };
 
@@ -171,7 +184,8 @@ struct DeviceData {
   bool shared_ready = false;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
-  VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+  VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, cs = VK_NULL_HANDLE;
+  VkPipeline scan_pipe = VK_NULL_HANDLE;
   VkSampler src_sampler = VK_NULL_HANDLE, lut_sampler = VK_NULL_HANDLE;
   VkQueryPool queries = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
@@ -332,6 +346,9 @@ static bool create_shared_impl(DeviceData* dv) {
   smi.codeSize = sizeof(kFramefxFragSpv);
   smi.pCode = kFramefxFragSpv;
   FX_CHECK(d.CreateShaderModule(dv->device, &smi, nullptr, &dv->fs));
+  smi.codeSize = sizeof(kLensScanCompSpv);
+  smi.pCode = kLensScanCompSpv;
+  FX_CHECK(d.CreateShaderModule(dv->device, &smi, nullptr, &dv->cs));
 
   VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   si.magFilter = si.minFilter = VK_FILTER_NEAREST;
@@ -342,25 +359,34 @@ static bool create_shared_impl(DeviceData* dv) {
   si.magFilter = si.minFilter = VK_FILTER_LINEAR;
   FX_CHECK(d.CreateSampler(dv->device, &si, nullptr, &dv->lut_sampler));
 
-  VkDescriptorSetLayoutBinding b[2]{};
-  for (uint32_t i = 0; i < 2; ++i) {
+  // 0: the frame (pass and lens scan), 1: the LUT, 2: the lit spans.
+  VkDescriptorSetLayoutBinding b[3]{};
+  for (uint32_t i = 0; i < 3; ++i) {
     b[i].binding = i;
-    b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     b[i].descriptorCount = 1;
-    b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    b[i].stageFlags = i == 1 ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   }
   VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 2;
+  dli.bindingCount = 3;
   dli.pBindings = b;
   FX_CHECK(d.CreateDescriptorSetLayout(dv->device, &dli, nullptr, &dv->dsl));
 
-  VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
+  VkPushConstantRange pcr{kPushStages, 0, sizeof(PushConstants)};
   VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   pli.setLayoutCount = 1;
   pli.pSetLayouts = &dv->dsl;
   pli.pushConstantRangeCount = 1;
   pli.pPushConstantRanges = &pcr;
   FX_CHECK(d.CreatePipelineLayout(dv->device, &pli, nullptr, &dv->layout));
+
+  VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  cpi.stage.module = dv->cs;
+  cpi.stage.pName = "main";
+  cpi.layout = dv->layout;
+  FX_CHECK(d.CreateComputePipelines(dv->device, VK_NULL_HANDLE, 1, &cpi, nullptr, &dv->scan_pipe));
 
   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   for (auto& e : dv->ring) FX_CHECK(d.CreateFence(dv->device, &fi, nullptr, &e.fence));
@@ -393,19 +419,22 @@ static void destroy_shared(DeviceData* dv) {
     if (e.fence) d.DestroyFence(dev, e.fence, nullptr);
     e = RingEntry{};
   }
+  if (dv->scan_pipe) d.DestroyPipeline(dev, dv->scan_pipe, nullptr);
   if (dv->layout) d.DestroyPipelineLayout(dev, dv->layout, nullptr);
   if (dv->dsl) d.DestroyDescriptorSetLayout(dev, dv->dsl, nullptr);
   if (dv->src_sampler) d.DestroySampler(dev, dv->src_sampler, nullptr);
   if (dv->lut_sampler) d.DestroySampler(dev, dv->lut_sampler, nullptr);
   if (dv->vs) d.DestroyShaderModule(dev, dv->vs, nullptr);
   if (dv->fs) d.DestroyShaderModule(dev, dv->fs, nullptr);
+  if (dv->cs) d.DestroyShaderModule(dev, dv->cs, nullptr);
   dv->pool = VK_NULL_HANDLE;
   dv->pool_family = UINT32_MAX;
   dv->queries = VK_NULL_HANDLE;
   dv->layout = VK_NULL_HANDLE;
   dv->dsl = VK_NULL_HANDLE;
   dv->src_sampler = dv->lut_sampler = VK_NULL_HANDLE;
-  dv->vs = dv->fs = VK_NULL_HANDLE;
+  dv->vs = dv->fs = dv->cs = VK_NULL_HANDLE;
+  dv->scan_pipe = VK_NULL_HANDLE;
   dv->ring_next = 0;
   dv->shared_ready = false;
 }
@@ -448,6 +477,10 @@ static void destroy_swapchain_data(DeviceData* dv, Swapchain& sc) {
     if (s.staging_mem) d.FreeMemory(dev, s.staging_mem, nullptr);
   }
   sc.slots.clear();
+  if (sc.spans) d.DestroyBuffer(dev, sc.spans, nullptr);
+  if (sc.spans_mem) d.FreeMemory(dev, sc.spans_mem, nullptr);
+  sc.spans = VK_NULL_HANDLE;
+  sc.spans_mem = VK_NULL_HANDLE;
   if (sc.dpool) d.DestroyDescriptorPool(dev, sc.dpool, nullptr);
   if (sc.pipe) d.DestroyPipeline(dev, sc.pipe, nullptr);
   if (sc.rp) d.DestroyRenderPass(dev, sc.rp, nullptr);
@@ -693,16 +726,20 @@ static bool create_slot(DeviceData* dv, Swapchain& sc, const VkSwapchainCreateIn
   FX_CHECK(d.AllocateDescriptorSets(dev, &dai, &s.ds));
   VkDescriptorImageInfo img[2] = {{dv->src_sampler, s.shadow_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                   {dv->lut_sampler, s.lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-  VkWriteDescriptorSet w[2]{};
-  for (uint32_t i = 0; i < 2; ++i) {
+  VkDescriptorBufferInfo spans{sc.spans, 0, VK_WHOLE_SIZE};
+  VkWriteDescriptorSet w[3]{};
+  for (uint32_t i = 0; i < 3; ++i) {
     w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[i].dstSet = s.ds;
     w[i].dstBinding = i;
     w[i].descriptorCount = 1;
-    w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[i].pImageInfo = &img[i];
+    w[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    if (i == 2)
+      w[i].pBufferInfo = &spans;
+    else
+      w[i].pImageInfo = &img[i];
   }
-  d.UpdateDescriptorSets(dev, 2, w, 0, nullptr);
+  d.UpdateDescriptorSets(dev, 3, w, 0, nullptr);
 
   VkSemaphoreCreateInfo smi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   FX_CHECK(d.CreateSemaphore(dev, &smi, nullptr, &s.done));
@@ -725,12 +762,34 @@ static bool build_swapchain(DeviceData* dv, Swapchain& sc, const VkSwapchainCrea
   if (!create_render_pass(dv, sc) || !create_pipeline(dv, sc)) return false;
 
   const uint32_t n = uint32_t(real.size());
-  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * n};
+  VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * n},
+                                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n}};
   VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   dpi.maxSets = n;
-  dpi.poolSizeCount = 1;
-  dpi.pPoolSizes = &ps;
+  dpi.poolSizeCount = 2;
+  dpi.pPoolSizes = ps;
   FX_CHECK(dv->d.CreateDescriptorPool(dv->device, &dpi, nullptr, &sc.dpool));
+
+  // Lit spans: valid flag, then lo and hi for every row of every eye.
+  // Room for two eyes; the shaders index with the swapchain's eye count.
+  sc.spans_size = VkDeviceSize(4) * (1 + 2 * VkDeviceSize(sc.extent.height) * 2);
+  {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = sc.spans_size;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    FX_CHECK(dv->d.CreateBuffer(dv->device, &bi, nullptr, &sc.spans));
+    VkMemoryRequirements req;
+    dv->d.GetBufferMemoryRequirements(dv->device, sc.spans, &req);
+    int32_t type = find_memory(dv, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type < 0) type = find_memory(dv, req.memoryTypeBits, 0);
+    if (type < 0) return false;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = uint32_t(type);
+    FX_CHECK(dv->d.AllocateMemory(dv->device, &ai, nullptr, &sc.spans_mem));
+    FX_CHECK(dv->d.BindBufferMemory(dv->device, sc.spans, sc.spans_mem, 0));
+  }
 
   std::unique_ptr<uint16_t[]> identity(new uint16_t[framefx::kLutTexels * 4]);
   framefx::bake_lut(framefx::Preset{}, identity.get());
@@ -809,6 +868,20 @@ static void image_barrier(DeviceData* dv, VkCommandBuffer cmd, VkImage img, VkIm
   dv->d.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
+static constexpr VkPipelineStageFlags kReadStages =
+    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;  // the pass and the lens scan
+
+static void buffer_barrier(DeviceData* dv, VkCommandBuffer cmd, VkBuffer buf, VkPipelineStageFlags src_stage,
+                           VkAccessFlags src_access, VkPipelineStageFlags dst_stage, VkAccessFlags dst_access) {
+  VkBufferMemoryBarrier b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+  b.srcAccessMask = src_access;
+  b.dstAccessMask = dst_access;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.buffer = buf;
+  b.size = VK_WHOLE_SIZE;
+  dv->d.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 1, &b, 0, nullptr);
+}
+
 // Records the post-process pass for one slot. Every image it touches ends in PRESENT_SRC.
 static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last, uint32_t ring_idx, bool timed) {
   auto& d = dv->d;
@@ -844,7 +917,7 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
     // its rendering. The render pass discards the real image (UNDEFINED) and
     // writes every pixel of it.
     image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, kReadStages,
                   VK_ACCESS_SHADER_READ_BIT);
   } else {
     // The compositor rendered into the swapchain image and left it in PRESENT_SRC.
@@ -860,11 +933,40 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
     d.CmdCopyImage(cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                    &copy);
     image_barrier(dv, cmd, s.shadow, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kReadStages,
                   VK_ACCESS_SHADER_READ_BIT);
     image_barrier(dv, cmd, s.real, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  }
+
+  const framefx::Params& p = dv->params;
+  PushConstants pc{int32_t(sc.extent.width), int32_t(sc.extent.height), sc.eyes, p.flags, p.sharpen_strength,
+                   p.sharpen_anti_halo, p.sharpen_center_weight, p.deband_strength, p.dither};
+
+  // Lens area: clear the spans once, then widen them from this frame now and
+  // then (shaders/lens_scan.comp). The pass skips what lies well outside.
+  const bool scan = !sc.spans_cleared || dv->frames % kScanEvery == 0;
+  if (!sc.spans_cleared) {
+    buffer_barrier(dv, cmd, sc.spans, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT);
+    d.CmdFillBuffer(cmd, sc.spans, 0, VK_WHOLE_SIZE, 0u);  // valid = 0, hi = 0
+    d.CmdFillBuffer(cmd, sc.spans, 4, VkDeviceSize(4) * sc.extent.height * uint32_t(sc.eyes), 0xffffffffu);  // lo
+    buffer_barrier(dv, cmd, sc.spans, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    sc.spans_cleared = true;
+  }
+  if (scan) {
+    buffer_barrier(dv, cmd, sc.spans, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dv->scan_pipe);
+    d.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dv->layout, 0, 1, &s.ds, 0, nullptr);
+    d.CmdPushConstants(cmd, dv->layout, kPushStages, 0, sizeof(pc), &pc);
+    const uint32_t view = sc.extent.width / uint32_t(sc.eyes);
+    d.CmdDispatch(cmd, (view + 255) / 256 * uint32_t(sc.eyes), sc.extent.height, 1);
+    buffer_barrier(dv, cmd, sc.spans, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
   }
 
   VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -874,10 +976,7 @@ static bool record(DeviceData* dv, Swapchain& sc, Slot& s, bool first, bool last
   d.CmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
   d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sc.pipe);
   d.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, dv->layout, 0, 1, &s.ds, 0, nullptr);
-  const framefx::Params& p = dv->params;
-  PushConstants pc{int32_t(sc.extent.width), int32_t(sc.extent.height), sc.eyes, p.flags, p.sharpen_strength,
-                   p.sharpen_anti_halo, p.sharpen_center_weight, p.deband_strength, p.dither};
-  d.CmdPushConstants(cmd, dv->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+  d.CmdPushConstants(cmd, dv->layout, kPushStages, 0, sizeof(pc), &pc);
   d.CmdDraw(cmd, 3, 1, 0, 0);
   d.CmdEndRenderPass(cmd);
 
