@@ -9,8 +9,9 @@ Sharpness, colour and levels for the whole **Steam Frame** image.
 
 ## About
 
-FrameFX post-processes everything the Steam Frame shows: games, the Steam UI, panels and passthrough. It costs about
-1 ms of GPU per frame.
+FrameFX post-processes everything the Steam Frame shows: games, the Steam UI, panels and passthrough. With effects
+on it costs 1.6–2.4 ms of GPU per frame at full clock; Neutral and Processing off cost nothing (a plain frame copy
+with **Start with the headset**, see below).
 
 - Sharpening up to 3×, debanding and dithering.
 - Exposure, contrast, saturation, vibrance, white balance and a blue-light filter.
@@ -78,6 +79,15 @@ An open window shows changes made through the API at once.
 FrameFX installs an implicit Vulkan layer in `vrcompositor`. The layer adds one pass to the compositor's own GPU
 submit: debanding, then CAS sharpening, then a 3D LUT, then dithering. Colour controls are baked into the LUT on
 the CPU. The window (`framefx-panel`) talks to the layer through shared memory.
+
+The layer picks its set-up when SteamVR starts. With **Start with the headset** and Processing on, the compositor
+draws into images of FrameFX's own and the pass writes the real ones: no copy, about 15% less GPU work for the whole
+compositor. Otherwise the compositor draws into the real images and the pass copies the frame out first; then
+Processing off costs nothing at all. Settings that change nothing (Neutral) skip the pass in both.
+
+`tests/bench` runs the layer on the headset's GPU with a test picture: every preset must give the same image, pixel
+for pixel, as the version before a change, and it reports the GPU time. `tests/bench/measure_live.sh` measures the
+real compositor load.
 
 Processing runs while the window is open. **Start with the headset** adds a systemd user service that is bound to
 `steamvr.service`: it opens the window with your settings when the headset starts. Closing the window stops
