@@ -89,6 +89,11 @@ The colour maths runs in half precision (pixels within 1–3 levels of 255 of fu
 the black corners outside the lenses (about 30% of the frame, found by a small scan of the compositor's frame) are
 copied as they are instead of processed.
 
+Two switches on the **Sharpness and detail** page take load off the GPU at the cost of the picture at the lens
+edges, where the lenses blur anyway: **Lighter lens edges** (no debanding or sharpening there, 5–17% less GPU time
+for FrameFX) and **Lighter when hot** (the same, only while the GPU is above 75 °C). Both are off by default.
+From the command line: `framefx lite-edges on|off`, `framefx lite-when-hot on|off`.
+
 `tests/bench` runs the layer on the headset's GPU with a test picture: it compares every preset's image, pixel for
 pixel, with the version before a change, and it reports the GPU time. `tests/bench/measure_live.sh` measures the
 real compositor load.

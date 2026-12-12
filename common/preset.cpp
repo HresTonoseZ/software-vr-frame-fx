@@ -157,6 +157,8 @@ bool state_from_json(const std::string& text, RuntimeState& out, std::string* er
     RuntimeState s;
     jget(j, "enabled", s.enabled);
     jget(j, "ab_bypass_right", s.bypass_right);
+    jget(j, "lite_edges", s.lite_edges);
+    jget(j, "lite_when_hot", s.lite_when_hot);
     jget(j, "preset_file", s.preset_file);
     if (auto it = j.find("preset"); it != j.end() && it->is_object()) from_json_obj(*it, s.preset);
     out = std::move(s);
@@ -171,6 +173,8 @@ std::string state_to_json(const RuntimeState& s) {
   json j;
   j["enabled"] = s.enabled;
   j["ab_bypass_right"] = s.bypass_right;
+  j["lite_edges"] = s.lite_edges;
+  j["lite_when_hot"] = s.lite_when_hot;
   j["preset_file"] = s.preset_file;
   j["preset"] = to_json_obj(s.preset);
   return j.dump(2) + "\n";
@@ -199,7 +203,8 @@ bool write_text_file_atomic(const std::string& path, const std::string& text) {
 Params make_params(const RuntimeState& s) {
   Params p;
   p.flags = (s.enabled ? kFlagEnabled : 0u) | (s.bypass_right ? kFlagBypassRight : 0u) |
-            (colour_is_neutral(s.preset) ? kFlagLutIdentity : 0u);
+            (colour_is_neutral(s.preset) ? kFlagLutIdentity : 0u) | (s.lite_edges ? kFlagLiteEdges : 0u) |
+            (s.lite_when_hot ? kFlagLiteWhenHot : 0u);
   p.sharpen_strength = s.preset.sharpen.strength;
   p.sharpen_center_weight = s.preset.sharpen.center_weight;
   p.sharpen_anti_halo = s.preset.sharpen.anti_halo;

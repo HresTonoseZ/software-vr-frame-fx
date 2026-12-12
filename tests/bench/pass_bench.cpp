@@ -199,6 +199,12 @@ std::vector<Case> make_cases(const std::string& presets_dir) {
   ex.sharpen.strength = 3.0f, ex.deband.strength = 2.0f, ex.deband.dither = 2.0f;
   ex.color.contrast = 0.5f, ex.color.saturation = 0.5f, ex.levels.black = 0.05f, ex.levels.gamma = 1.3f;
   add("x-extreme", ex, true, false);
+  // Lighter lens edges (off by default, changes the picture there).
+  for (const char* id : {"crisp", "dark-scenes", "night-light", "ultra-sharp"}) {
+    if (!by_name.count(id)) continue;
+    add(std::string("x-lite-") + id, by_name[id], true, false);
+    out.back().state.lite_edges = true;
+  }
   return out;
 }
 
@@ -389,6 +395,23 @@ void setup(Ctx& c) {
   void* ptr = nullptr;
   CK(vk.MapMemory(c.dev, mem, 0, VK_WHOLE_SIZE, 0, &ptr));
   fill_picture(static_cast<uint8_t*>(ptr));
+  // FRAMEFX_BENCH_LENS=tests/bench/lens_spans.txt: black outside what the lenses
+  // show (lo hi lo hi per row, from a real compositor frame), like a real frame.
+  if (const char* lens = std::getenv("FRAMEFX_BENCH_LENS"); lens && *lens) {
+    FILE* f = std::fopen(lens, "r");
+    if (!f) die("FRAMEFX_BENCH_LENS");
+    uint8_t* px = static_cast<uint8_t*>(ptr);
+    const uint32_t view = kW / 2;
+    for (uint32_t y = 0; y < kH; ++y) {
+      int sp[4];
+      if (std::fscanf(f, "%d %d %d %d", &sp[0], &sp[1], &sp[2], &sp[3]) != 4) die("lens spans");
+      for (uint32_t x = 0; x < kW; ++x) {
+        const int eye = int(x / view), lx = int(x % view);
+        if (lx < sp[eye * 2] || lx > sp[eye * 2 + 1]) std::memset(px + (size_t(y) * kW + x) * 4, 0, 3);
+      }
+    }
+    std::fclose(f);
+  }
 
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;

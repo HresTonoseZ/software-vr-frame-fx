@@ -67,6 +67,18 @@ highp float hash(uvec2 p, uint salt) {
 }
 
 // 1 in the centre of each eye's view, falling off towards the edges.
+// Distance from the eye's centre: 0 centre, 1 edge midpoints of the eye view.
+float eyeRadius(ivec2 p) {
+  vec2 view = vec2(pc.size.x / max(pc.eyes, 1), pc.size.y);
+  vec2 local = mod(vec2(p) + 0.5, view) / view;
+  return length((local - 0.5) * 2.0);
+}
+
+// Lighter lens edges (flag bit 3, off by default): no debanding and no
+// sharpening towards the lens edges, where the lenses blur anyway. Sharpening
+// fades out between these radii, debanding stops at the outer one.
+const float LITE_FROM = 0.62, LITE_TO = 0.72;
+
 float centerMask(ivec2 p) {
   vec2 view = vec2(pc.size.x / max(pc.eyes, 1), pc.size.y);
   vec2 local = mod(vec2(p) + 0.5, view) / view;
@@ -105,7 +117,9 @@ void main() {
   // Deband: average 4 random taps if they are all close to the centre. The
   // first tap decides alone when it is already too far: the other three (the
   // costly scattered reads) are then skipped. Same result, fewer reads.
-  if (pc.deband > 0.0) {
+  bool lite = (pc.flags & 8u) != 0u;
+  float rEye = lite ? eyeRadius(p) : 0.0;
+  if (pc.deband > 0.0 && rEye < LITE_TO) {
     highp float radius = mix(4.0, 16.0, hash(uvec2(p), 1u));
     highp float ang = hash(uvec2(p), 2u) * 6.2831853;
     highp vec2 o = vec2(cos(ang), sin(ang)) * radius;
@@ -125,6 +139,7 @@ void main() {
   // A zero centre mask (corners at full centre weight) means no change: skipped.
   float mask = 0.0;
   if (pc.sharpen > 0.0) mask = pc.centerWeight > 0.0 ? centerMask(p) : 1.0;
+  if (lite) mask *= 1.0 - smoothstep(LITE_FROM, LITE_TO, rEye);
   if (mask > 0.0) {
     vec3 n = fetch(p + ivec2(0, -1)), s = fetch(p + ivec2(0, 1));
     vec3 e = fetch(p + ivec2(1, 0)), w = fetch(p + ivec2(-1, 0));

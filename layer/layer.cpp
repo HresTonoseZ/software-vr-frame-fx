@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +51,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <dirent.h>
 #include <unistd.h>
 
 #include "apply.h"
@@ -193,7 +195,8 @@ struct DeviceData {
   RingEntry ring[kRing];
   uint32_t ring_next = 0;
 
-  framefx::Params params{};
+  framefx::Params params{};      // what the pass uses (raw + processing/heat adjustments)
+  framefx::Params raw_params{};  // as the panel last published them
   float gpu_ms = 0;
   uint64_t frames = 0;
   uint64_t last_stats_ns = 0;
@@ -1469,15 +1472,61 @@ static void finish_injection(DeviceData* dv, VkQueue queue, RingEntry& ring, uin
   }
 }
 
+// "Lighter when hot": the hottest GPU sensor, read about once a second, with a
+// gap between switching on and off so the picture does not flicker between
+// the two.
+constexpr int kHotOnMilliC = 75000, kHotOffMilliC = 70000;
+
+static int gpu_temp_milli_c() {
+  static std::vector<std::string> zones = [] {
+    std::vector<std::string> out;
+    if (DIR* d = opendir("/sys/class/thermal")) {
+      while (dirent* e = readdir(d)) {
+        if (std::strncmp(e->d_name, "thermal_zone", 12) != 0) continue;
+        const std::string dir = std::string("/sys/class/thermal/") + e->d_name;
+        std::ifstream t(dir + "/type");
+        std::string type;
+        if (std::getline(t, type) && type.rfind("gpuss", 0) == 0) out.push_back(dir + "/temp");
+      }
+      closedir(d);
+    }
+    return out;
+  }();
+  int hottest = 0;
+  for (const std::string& z : zones) {
+    std::ifstream f(z);
+    int v = 0;
+    if (f >> v) hottest = std::max(hottest, v);
+  }
+  return hottest;
+}
+
+static bool gpu_hot() {
+  static bool hot = false;
+  static std::chrono::steady_clock::time_point next{};
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= next) {
+    next = now + std::chrono::seconds(1);
+    const int t = gpu_temp_milli_c();
+    const bool was = hot;
+    if (t >= kHotOnMilliC) hot = true;
+    if (t > 0 && t < kHotOffMilliC) hot = false;
+    if (hot != was) log_msg("GPU at %.1f C: lighter lens edges %s", t / 1000.0, hot ? "on" : "off");
+  }
+  return hot;
+}
+
 // Reads the latest settings and says what frames need. Unless it is Process, the
 // compositor's frames go out untouched: with no GPU work at all in place, with a
 // plain copy in shadow mode.
 static Work refresh_params(DeviceData* dv) {
   framefx::Params p;
-  if (framefx::seq_read(g_shm->params, p)) dv->params = p;
+  if (framefx::seq_read(g_shm->params, p)) dv->raw_params = p;
+  dv->params = dv->raw_params;
   if (!framefx::processing_wanted(g_shm)) dv->params.flags &= ~framefx::kFlagEnabled;
   const framefx::Params& q = dv->params;
   if (!(q.flags & framefx::kFlagEnabled)) return Work::Off;
+  if ((q.flags & framefx::kFlagLiteWhenHot) && gpu_hot()) dv->params.flags |= framefx::kFlagLiteEdges;
   // Exactly the stages the shader would run: none of them changes a pixel.
   if ((q.flags & framefx::kFlagLutIdentity) && q.sharpen_strength <= 0 && q.deband_strength <= 0 && q.dither <= 0)
     return Work::Idle;

@@ -70,6 +70,10 @@ bool changes_nothing(const Preset& p);
 struct RuntimeState {
   bool enabled = true;
   bool bypass_right = false;  // A/B comparison
+  // Lighter work, both off by default (they change the picture at the lens
+  // edges): always, or only while the GPU is hot.
+  bool lite_edges = false;
+  bool lite_when_hot = false;
   std::string preset_file;    // file the settings came from (to show "modified")
   Preset preset;
 };

@@ -808,6 +808,19 @@ void Panel::page_detail() {
   if (slider_row("Dithering", "Fine noise against banding after colour grading", &p.deband.dither, rng::kDither, "%.2f",
                  kAccent))
     mark_params();
+  section("Less GPU load");
+  if (switch_row("Lighter lens edges",
+                 "No debanding or sharpening towards the lens edges, where the lenses blur anyway. 5-17% less GPU "
+                 "time for FrameFX.",
+                 state_.lite_edges)) {
+    state_.lite_edges = !state_.lite_edges;
+    mark_params();
+  }
+  if (switch_row("Lighter when hot", "The same, but only while the GPU is above 75 \xC2\xB0" "C, until it is back under 70.",
+                 state_.lite_when_hot)) {
+    state_.lite_when_hot = !state_.lite_when_hot;
+    mark_params();
+  }
 }
 
 void Panel::page_color() {

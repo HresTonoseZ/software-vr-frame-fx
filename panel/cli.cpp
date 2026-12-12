@@ -156,6 +156,8 @@ json status_json(fxp::Shm* shm, const fxp::RuntimeState& s, bool window_open) {
           {"version", kFrameFxVersion},
           {"commit", kFrameFxCommit},
           {"enabled", s.enabled},
+          {"lite_edges", s.lite_edges},
+          {"lite_when_hot", s.lite_when_hot},
           {"window_open", window_open},
           {"autostart", autostart::enabled("framefx")},
           {"service_running", autostart::lock_held("framefx", "service.lock")},
@@ -236,6 +238,8 @@ int usage() {
       "  framefx update [--install]     check GitHub for a newer build, or install it\n"
       "  framefx rollback               go back to the version before the last update\n"
       "  framefx autostart on|off       start with the headset: settings stay active while SteamVR runs\n"
+      "  framefx lite-edges on|off      no deband/sharpening towards the lens edges (less GPU load)\n"
+      "  framefx lite-when-hot on|off   the same, only while the GPU is above 75 C\n"
       "  framefx version\n"
       "\n"
       "Processing runs while the FrameFX window is open. Add --pretty for indented JSON.\n"
@@ -337,6 +341,10 @@ int run_cli(int argc, char** argv, fxp::Shm* shm, bool window_open) {
     if (!p) return fail("no such preset: " + (cmd == "reset" ? std::string("neutral") : args[1]) + " (see framefx presets)", o);
     s.preset = p->preset;
     s.preset_file = p->path;
+  } else if (cmd == "lite-edges" || cmd == "lite-when-hot") {
+    if (args.size() != 2 || (args[1] != "on" && args[1] != "off"))
+      return fail("usage: framefx " + cmd + " on|off", o, 2);
+    (cmd == "lite-edges" ? s.lite_edges : s.lite_when_hot) = args[1] == "on";
   } else if (cmd == "set") {
     if (args.size() != 3) return fail("usage: framefx set <key> <value>", o, 2);
     std::string err;
