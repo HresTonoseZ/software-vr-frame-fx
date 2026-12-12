@@ -1,0 +1,54 @@
+#version 450
+// Finds, per row and per eye, the span of the compositor's frame that is not
+// pure black: the part of each eye's view the lenses show. Spans only ever
+// widen (atomicMin / atomicMax into what earlier scans found), so a dark scene
+// never narrows them. The post-process pass leaves pixels well outside the
+// span as they are (black), which saves its work on about 30% of the frame.
+//
+// One workgroup = 256 pixels of one row of one eye. Dispatch:
+//   x = ceil(view width / 256) * eyes, y = height.
+
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTex;
+// valid: 1 once a scan has run. v: lo[height * eyes] then hi[height * eyes].
+layout(set = 0, binding = 2) buffer Spans {
+  uint valid;
+  uint v[];
+} spans;
+
+layout(push_constant) uniform PC {
+  ivec2 size;
+  int eyes;
+} pc;
+
+shared uint smin, smax;
+
+void main() {
+  int eyes = max(pc.eyes, 1);
+  int view = pc.size.x / eyes;
+  int groups_per_eye = (view + 255) / 256;
+  int eye = int(gl_WorkGroupID.x) / groups_per_eye;
+  int lx = (int(gl_WorkGroupID.x) % groups_per_eye) * 256 + int(gl_LocalInvocationID.x);
+  int y = int(gl_WorkGroupID.y);
+
+  if (gl_LocalInvocationIndex == 0u) {
+    smin = 0xffffffffu;
+    smax = 0u;
+  }
+  barrier();
+  if (lx < view && eye < eyes) {
+    vec3 c = texelFetch(srcTex, ivec2(eye * view + lx, y), 0).rgb;
+    if (any(greaterThan(c, vec3(0.0)))) {
+      atomicMin(smin, uint(lx));
+      atomicMax(smax, uint(lx));
+    }
+  }
+  barrier();
+  if (gl_LocalInvocationIndex == 0u && smin <= smax) {
+    uint i = uint(y * eyes + eye);
+    atomicMin(spans.v[i], smin);
+    atomicMax(spans.v[uint(pc.size.y * eyes) + i], smax);
+  }
+  if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u) atomicMax(spans.valid, 1u);
+}

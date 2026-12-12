@@ -46,6 +46,9 @@
   X(CreateRenderPass)            \
   X(DestroyRenderPass)           \
   X(CreateGraphicsPipelines)     \
+  X(CreateComputePipelines)      \
+  X(CmdDispatch)                 \
+  X(CmdFillBuffer)               \
   X(DestroyPipeline)             \
   X(CreateFramebuffer)           \
   X(DestroyFramebuffer)          \

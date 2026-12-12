@@ -53,12 +53,14 @@ if(FRAMEFX_BUILD_LAYER)
   endfunction()
   framefx_shader(fullscreen.vert kFullscreenVertSpv fullscreen_vert_spv.h)
   framefx_shader(framefx.frag kFramefxFragSpv framefx_frag_spv.h)
+  framefx_shader(lens_scan.comp kLensScanCompSpv lens_scan_comp_spv.h)
 
   add_library(VkLayer_framefx SHARED
     layer/layer.cpp
     layer/log.cpp
     ${SPV_DIR}/fullscreen_vert_spv.h
-    ${SPV_DIR}/framefx_frag_spv.h)
+    ${SPV_DIR}/framefx_frag_spv.h
+    ${SPV_DIR}/lens_scan_comp_spv.h)
   target_include_directories(VkLayer_framefx PRIVATE layer ${SPV_DIR})
   target_link_libraries(VkLayer_framefx PRIVATE framefx_core Vulkan::Headers ${CMAKE_DL_LIBS})
   set_target_properties(VkLayer_framefx PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
@@ -150,6 +152,7 @@ if(FRAMEFX_BUILD_TESTS)
 
   if(FRAMEFX_BUILD_LAYER)
     # Compile-checks the shaders even without a GPU.
-    add_custom_target(shaders_check ALL DEPENDS ${SPV_DIR}/fullscreen_vert_spv.h ${SPV_DIR}/framefx_frag_spv.h)
+    add_custom_target(shaders_check ALL DEPENDS ${SPV_DIR}/fullscreen_vert_spv.h ${SPV_DIR}/framefx_frag_spv.h
+      ${SPV_DIR}/lens_scan_comp_spv.h)
   endif()
 endif()
