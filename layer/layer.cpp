@@ -18,7 +18,8 @@
 //  * vkQueueSubmit: our full-screen pass is appended to the SAME batch as the
 //    compositor's frame. No extra submit, no extra semaphore hop, so the
 //    compositor's frame timing is not disturbed ("injected" mode).
-//  * Settings that change nothing (Neutral) mean no pass at all.
+//  * Settings that change nothing (Neutral) mean no pass at all: the pass would
+//    leave every pixel as it is (checked with tests/bench).
 //  * vkQueuePresentKHR: an injected frame is presented untouched. If a frame
 //    could not be matched, the pass runs as a separate submit right before
 //    present ("separate" mode, the fallback).

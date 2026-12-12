@@ -19,7 +19,7 @@ constexpr size_t kLutTexels = size_t(kLutSize) * kLutSize * kLutSize;
 enum ParamFlags : uint32_t {
   kFlagEnabled = 1u << 0,      // 0 = passthrough
   kFlagBypassRight = 1u << 1,  // A/B: leave the right half (right eye) untouched
-  kFlagLutIdentity = 1u << 2,  // every colour control neutral: the shader skips the LUT
+  kFlagLutIdentity = 1u << 2,  // every colour control neutral (with no other stage: nothing to do)
 };
 
 // Per-frame parameters consumed by the shader. Plain floats, no pointers.
