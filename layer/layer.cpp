@@ -1564,10 +1564,73 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
   return dv->d.QueuePresentKHR(queue, &out);
 }
 
+#ifdef FRAMEFX_TEST_HOOKS
+// Test builds only (tests/bench): after a present, writes the presented image
+// (raw bytes, row-major, swapchain format) to $FRAMEFX_TEST_DUMP. The bench
+// uses a headless surface, whose present leaves the image as it was.
+static void test_dump(DeviceData* dv, VkQueue queue, const VkPresentInfoKHR* pi) {
+  const char* path = std::getenv("FRAMEFX_TEST_DUMP");
+  if (!path || !*path || pi->swapchainCount == 0) return;
+  std::lock_guard<std::mutex> l(dv->mtx);
+  auto it = dv->swapchains.find(pi->pSwapchains[0]);
+  if (it == dv->swapchains.end() || pi->pImageIndices[0] >= it->second->slots.size()) return;
+  const Swapchain& sc = *it->second;
+  VkImage img = sc.slots[pi->pImageIndices[0]].real;
+  auto& d = dv->d;
+  d.QueueWaitIdle(queue);
+  const VkDeviceSize bytes = VkDeviceSize(sc.extent.width) * sc.extent.height * 4;
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  void* ptr = nullptr;
+  if (!create_host_buffer(dv, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buf, &mem, &ptr)) return;
+  auto qf = dv->queue_family.find(queue);
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.queueFamilyIndex = qf == dv->queue_family.end() ? 0 : qf->second;
+  VkCommandPool pool = VK_NULL_HANDLE;
+  d.CreateCommandPool(dv->device, &pci, nullptr, &pool);
+  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = pool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  d.AllocateCommandBuffers(dv->device, &ai, &cmd);
+  if (dv->set_loader_data) dv->set_loader_data(dv->device, cmd);
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  d.BeginCommandBuffer(cmd, &bi);
+  image_barrier(dv, cmd, img, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {sc.extent.width, sc.extent.height, 1};
+  d.CmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &region);
+  image_barrier(dv, cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+  d.EndCommandBuffer(cmd);
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  d.QueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+  d.QueueWaitIdle(queue);
+  if (FILE* f = std::fopen(path, "wb")) {
+    std::fwrite(ptr, 1, size_t(bytes), f);
+    std::fclose(f);
+  }
+  d.DestroyCommandPool(dv->device, pool, nullptr);
+  d.UnmapMemory(dv->device, mem);
+  d.DestroyBuffer(dv->device, buf, nullptr);
+  d.FreeMemory(dv->device, mem, nullptr);
+}
+#endif
+
 static VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
   DeviceData* dv = get_device(key(queue));
   if (!dv->active) return dv->d.QueuePresentKHR(queue, pi);
-  return present_processed(dv, queue, pi);
+  const VkResult r = present_processed(dv, queue, pi);
+#ifdef FRAMEFX_TEST_HOOKS
+  test_dump(dv, queue, pi);
+#endif
+  return r;
 }
 
 // -------------------------------------------------------------- lookup --
