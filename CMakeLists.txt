@@ -67,6 +67,18 @@ if(FRAMEFX_BUILD_LAYER)
 
   install(TARGETS VkLayer_framefx LIBRARY DESTINATION .)
   install(FILES layer/VkLayer_framefx.json.in DESTINATION .)
+
+  # Image and GPU-time bench (tests/bench): runs the layer on the real GPU with a
+  # headless surface. Never part of a release build.
+  option(FRAMEFX_BUILD_BENCH "Build the layer bench (test hooks in the layer)" OFF)
+  if(FRAMEFX_BUILD_BENCH)
+    target_compile_definitions(VkLayer_framefx PRIVATE FRAMEFX_TEST_HOOKS)
+    add_executable(framefx_bench tests/bench/pass_bench.cpp)
+    target_link_libraries(framefx_bench PRIVATE framefx_core Vulkan::Headers ${CMAKE_DL_LIBS})
+    file(READ ${CMAKE_SOURCE_DIR}/layer/VkLayer_framefx.json.in _json)
+    string(REPLACE "@FRAMEFX_LAYER_LIBRARY@" "$<TARGET_FILE:VkLayer_framefx>" _json "${_json}")
+    file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/bench_layer/VkLayer_framefx.json CONTENT "${_json}")
+  endif()
 endif()
 
 # --------------------------------------------------------------- panel --
