@@ -16,7 +16,7 @@ layout(set = 0, binding = 1) uniform sampler3D lutTex;
 layout(push_constant) uniform PC {
   ivec2 size;
   int eyes;           // 1 = one view per image, 2 = side-by-side
-  uint flags;         // bit0 enabled, bit1 bypass right half (A/B)
+  uint flags;         // bit0 enabled, bit1 bypass right half (A/B), bit2 LUT is the identity
   float sharpen;      // 0..3 (1 = full CAS, above 1 extrapolates)
   float antiHalo;     // 0..1
   float centerWeight; // 0..1
@@ -111,9 +111,10 @@ void main() {
     c += vec3((ls - lc) * mask);
   }
 
-  // All colour work in one trilinear lookup.
+  // All colour work in one trilinear lookup (skipped when it is the identity).
   c = clamp(c, 0.0, 1.0);
-  c = texture(lutTex, c * (float(LUT_SIZE - 1) / float(LUT_SIZE)) + 0.5 / float(LUT_SIZE)).rgb;
+  if ((pc.flags & 4u) == 0u)
+    c = texture(lutTex, c * (float(LUT_SIZE - 1) / float(LUT_SIZE)) + 0.5 / float(LUT_SIZE)).rgb;
 
   // Triangular dither, +-1 LSB at full strength.
   if (pc.dither > 0.0) c += vec3((hash(uvec2(p), 3u) + hash(uvec2(p), 4u) - 1.0) * pc.dither / 255.0);

@@ -52,6 +52,20 @@ bool same_settings(const Preset& a, const Preset& b) {
          a.color.blue_filter == b.color.blue_filter && a.tone.lift == b.tone.lift && a.tone.gamma == b.tone.gamma &&
          a.tone.gain == b.tone.gain && a.deband.strength == b.deband.strength && a.deband.dither == b.deband.dither;
 }
+bool colour_is_neutral(const Preset& p) {
+  const Preset n;
+  return p.levels.black == n.levels.black && p.levels.white == n.levels.white && p.levels.gamma == n.levels.gamma &&
+         p.color.exposure == n.color.exposure && p.color.contrast == n.color.contrast &&
+         p.color.saturation == n.color.saturation && p.color.vibrance == n.color.vibrance &&
+         p.color.temperature == n.color.temperature && p.color.tint == n.color.tint &&
+         p.color.blue_filter == n.color.blue_filter && p.tone.lift == n.tone.lift && p.tone.gamma == n.tone.gamma &&
+         p.tone.gain == n.tone.gain;
+}
+
+bool changes_nothing(const Preset& p) {
+  return colour_is_neutral(p) && p.sharpen.strength <= 0 && p.deband.strength <= 0 && p.deband.dither <= 0;
+}
+
 template <typename T>
 static void jget(const json& j, const char* key, T& v) {
   auto it = j.find(key);
@@ -184,7 +198,8 @@ bool write_text_file_atomic(const std::string& path, const std::string& text) {
 
 Params make_params(const RuntimeState& s) {
   Params p;
-  p.flags = (s.enabled ? kFlagEnabled : 0u) | (s.bypass_right ? kFlagBypassRight : 0u);
+  p.flags = (s.enabled ? kFlagEnabled : 0u) | (s.bypass_right ? kFlagBypassRight : 0u) |
+            (colour_is_neutral(s.preset) ? kFlagLutIdentity : 0u);
   p.sharpen_strength = s.preset.sharpen.strength;
   p.sharpen_center_weight = s.preset.sharpen.center_weight;
   p.sharpen_anti_halo = s.preset.sharpen.anti_halo;
@@ -212,6 +227,11 @@ std::string user_presets_dir() { return config_dir() + "/presets"; }
 std::string state_file() { return config_dir() + "/current.json"; }
 std::string kill_switch_file() { return config_dir() + "/disable"; }
 std::string log_dir() { return data_dir() + "/logs"; }
+std::string autostart_link() {
+  const char* x = std::getenv("XDG_CONFIG_HOME");
+  return ((x && *x) ? std::string(x) : home() + "/.config") +
+         "/systemd/user/steamvr.service.wants/framefx-autostart.service";
+}
 std::string data_dir() { return xdg("XDG_DATA_HOME", ".local/share") + "/framefx"; }
 std::string program_dir() { return data_dir() + "/app"; }
 

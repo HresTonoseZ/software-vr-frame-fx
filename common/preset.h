@@ -61,6 +61,10 @@ struct Preset {
 
 // True when two presets produce the same image (name and description ignored).
 bool same_settings(const Preset& a, const Preset& b);
+// True when every colour control is neutral (the LUT is the identity).
+bool colour_is_neutral(const Preset& p);
+// True when the preset leaves the image exactly as it is (nothing for the layer to do).
+bool changes_nothing(const Preset& p);
 
 // Everything the panel persists between runs (~/.local/share/framefx/user/current.json).
 struct RuntimeState {
@@ -93,6 +97,8 @@ std::string user_presets_dir();  // .../framefx/user/presets
 std::string state_file();        // .../framefx/user/current.json
 std::string kill_switch_file();  // .../framefx/user/disable
 std::string log_dir();           // .../framefx/logs
+// The "Start with the headset" link (panel/autostart.cpp makes it): FrameFX starts with SteamVR.
+std::string autostart_link();    // ~/.config/systemd/user/steamvr.service.wants/framefx-autostart.service
 
 bool make_dirs(const std::string& path);
 
