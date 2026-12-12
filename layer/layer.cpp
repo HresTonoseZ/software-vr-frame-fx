@@ -1718,8 +1718,17 @@ static VkResult present_processed(DeviceData* dv, VkQueue queue, const VkPresent
 // Test builds only (tests/bench): after a present, writes the presented image
 // (raw bytes, row-major, swapchain format) to $FRAMEFX_TEST_DUMP. The bench
 // uses a headless surface, whose present leaves the image as it was.
+// In the real compositor (no environment to set), writing an output path into
+// /tmp/framefx-capture asks for one frame; the request file is removed.
 static void test_dump(DeviceData* dv, VkQueue queue, const VkPresentInfoKHR* pi) {
+  std::string req;
   const char* path = std::getenv("FRAMEFX_TEST_DUMP");
+  if ((!path || !*path) && access("/tmp/framefx-capture", F_OK) == 0) {
+    std::ifstream f("/tmp/framefx-capture");
+    std::getline(f, req);
+    unlink("/tmp/framefx-capture");
+    path = req.c_str();
+  }
   if (!path || !*path || pi->swapchainCount == 0) return;
   std::lock_guard<std::mutex> l(dv->mtx);
   auto it = dv->swapchains.find(pi->pSwapchains[0]);

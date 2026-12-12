@@ -4,6 +4,12 @@
 // One read and one write per pixel; disabled stages cost nothing (uniform
 // branches on push constants).
 
+// Half precision (fp16) for the colour maths: about 0.2-0.5 ms less per frame
+// on the Steam Frame. Pixels move by at most 1-3 levels of 255 against full
+// precision (tests/bench). The noise hash and the deband tap positions stay in
+// full precision, so the pattern is the same.
+precision mediump float;
+
 // SRC_LINEAR: the source view returns linear values (float formats).
 // DST_LINEAR: the target view encodes on write (sRGB or float formats).
 layout(constant_id = 0) const bool SRC_LINEAR = false;
@@ -43,7 +49,7 @@ vec3 fetch(ivec2 p) {
 }
 
 // PCG hash -> [0,1)
-float hash(uvec2 p, uint salt) {
+highp float hash(uvec2 p, uint salt) {
   uint v = p.x * 1664525u + p.y * 1013904223u + salt * 2654435769u;
   v = v * 747796405u + 2891336453u;
   v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
@@ -79,9 +85,9 @@ void main() {
   // first tap decides alone when it is already too far: the other three (the
   // costly scattered reads) are then skipped. Same result, fewer reads.
   if (pc.deband > 0.0) {
-    float radius = mix(4.0, 16.0, hash(uvec2(p), 1u));
-    float ang = hash(uvec2(p), 2u) * 6.2831853;
-    vec2 o = vec2(cos(ang), sin(ang)) * radius;
+    highp float radius = mix(4.0, 16.0, hash(uvec2(p), 1u));
+    highp float ang = hash(uvec2(p), 2u) * 6.2831853;
+    highp vec2 o = vec2(cos(ang), sin(ang)) * radius;
     ivec2 a = ivec2(o), b = ivec2(-o.y, o.x);
     float thr = pc.deband * (4.0 / 255.0);
     vec3 s0 = fetch(p + a);
