@@ -209,6 +209,22 @@ static void test_shm() {
 }
 
 // What the layer skips: nothing to do for Neutral, no LUT for colour-neutral settings.
+static void test_lite_flags() {
+  RuntimeState s;
+  CHECK(!s.lite_edges && !s.lite_when_hot);  // off by default: the picture stays as it is
+  CHECK((make_params(s).flags & (kFlagLiteEdges | kFlagLiteWhenHot)) == 0);
+  s.lite_edges = true;
+  CHECK((make_params(s).flags & kFlagLiteEdges) != 0);
+  s.lite_edges = false;
+  s.lite_when_hot = true;
+  CHECK((make_params(s).flags & (kFlagLiteEdges | kFlagLiteWhenHot)) == kFlagLiteWhenHot);
+  RuntimeState t;
+  CHECK(state_from_json(state_to_json(s), t, nullptr));
+  CHECK(!t.lite_edges && t.lite_when_hot);
+  CHECK(state_from_json("{\"enabled\": true}", t, nullptr));  // older files: both off
+  CHECK(!t.lite_edges && !t.lite_when_hot);
+}
+
 static void test_skip_flags() {
   Preset n;
   CHECK(colour_is_neutral(n));
@@ -251,6 +267,7 @@ int main() {
   test_state_roundtrip();
   test_shm();
   test_skip_flags();
+  test_lite_flags();
   if (g_failed) {
     std::printf("%d check(s) failed\n", g_failed);
     return 1;
