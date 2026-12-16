@@ -949,7 +949,10 @@ void Panel::page_about() {
   if (now_s_ < confirm_uninstall_until_s_) {
     if (button("Confirm uninstall", false, 0, true)) {
       const std::string script = exe_dir_ + "/uninstall.sh";
-      const std::string cmd = "setsid bash '" + script + "' >/dev/null 2>&1 < /dev/null &";
+      // In a scope of its own: the uninstaller closes this window, and systemd would stop it with the window.
+      const std::string cmd = "{ if command -v systemd-run >/dev/null; then systemd-run --user --scope --collect "
+                              "--quiet -- bash '" + script + "'; else setsid bash '" + script +
+                              "'; fi; } >/dev/null 2>&1 < /dev/null &";
       if (access(script.c_str(), R_OK) == 0 && std::system(cmd.c_str()) == 0)
         quit_ = true;
       else

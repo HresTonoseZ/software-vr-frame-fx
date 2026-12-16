@@ -248,6 +248,23 @@ int usage() {
   return 2;
 }
 
+// Runs ARGS in a scope of its own (systemd-run --scope), out of the window's: the window runs as a transient
+// service, and when the installer closes it, systemd stops everything left in that service, the updater and
+// installer too (they died before installing, and the window stayed closed). Plain exec without systemd-run.
+// (The same as in FrameHands.)
+[[noreturn]] void exec_detached(std::vector<std::string> a) {
+  std::vector<std::string> sd = {"systemd-run", "--user", "--scope", "--collect", "--quiet", "--"};
+  sd.insert(sd.end(), a.begin(), a.end());
+  for (auto* list : {&sd, &a}) {
+    std::vector<char*> argv;
+    for (std::string& s : *list) argv.push_back(s.data());
+    argv.push_back(nullptr);
+    execvp(argv[0], argv.data());
+  }
+  std::fprintf(stderr, "cannot run %s\n", a[0].c_str());
+  std::_Exit(127);
+}
+
 int update(const Options& o) {
   const std::string dir = self_dir();
   const std::string script = dir + "/update.sh";
@@ -256,6 +273,7 @@ int update(const Options& o) {
                                 "--asset",  "framefx-aarch64.tar.gz", "--dir", "framefx", "--mode",
                                 o.install ? "install" : "check"};
   if (o.install) a.insert(a.end(), {"--stop", "framefx-panel", "--restart", dir + "/framefx-panel"});
+  if (o.install) exec_detached(a);
   std::vector<char*> argv;
   for (std::string& s : a) argv.push_back(s.data());
   argv.push_back(nullptr);
@@ -268,8 +286,7 @@ int update(const Options& o) {
 int rollback(const Options& o) {
   const std::string script = self_dir() + "/install.sh";
   if (access(script.c_str(), R_OK) != 0) return fail("install.sh not found next to framefx-panel", o);
-  execlp("bash", "bash", script.c_str(), "--rollback", "--restart", (char*)nullptr);
-  return fail("cannot run bash", o);
+  exec_detached({"bash", script, "--rollback", "--restart"});
 }
 
 }  // namespace

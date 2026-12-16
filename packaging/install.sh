@@ -203,7 +203,14 @@ remove_old_layout() {
 finish() {
   write_launchers
   app_after_install
-  if autostart_enabled; then "$PROG/$EXE" autostart on >/dev/null 2>&1 || true; fi
+  if autostart_enabled; then
+    "$PROG/$EXE" autostart on >/dev/null 2>&1 || true
+    # stop_app ended the autostart service too (same program), and "autostart on" leaves an enabled one alone:
+    # start it again while SteamVR runs, or the window stays closed until SteamVR restarts.
+    if systemctl --user is-active --quiet steamvr.service 2>/dev/null; then
+      systemctl --user start --no-block "$UNIT" 2>/dev/null || true
+    fi
+  fi
 }
 
 install_app() {
