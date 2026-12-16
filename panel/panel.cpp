@@ -141,7 +141,8 @@ Panel::Panel(fxp::Shm* shm, const UiFonts& fonts, std::string exe_dir)
   // The page that was open last time.
   std::ifstream f(fxp::config_dir() + "/ui.json");
   const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
-  if (j.is_object()) page_ = std::clamp(j.value("page", 0), 0, page_count() - 1);
+  if (j.is_object() && j.contains("page") && j["page"].is_number_integer())
+    page_ = std::clamp(j["page"].get<int>(), 0, page_count() - 1);
   saved_page_ = page_;
 }
 

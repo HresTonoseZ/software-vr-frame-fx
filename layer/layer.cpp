@@ -1207,6 +1207,7 @@ static VKAPI_ATTR void VKAPI_CALL GetDeviceQueue2(VkDevice device, const VkDevic
 static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo* ci,
                                                       const VkAllocationCallbacks* alloc, VkImageView* out) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.CreateImageView(device, ci, alloc, out);  // not the compositor: nothing to track
   VkResult r = dv->d.CreateImageView(device, ci, alloc, out);
   if (r == VK_SUCCESS) {
     std::lock_guard<std::mutex> t(dv->track_mtx);
@@ -1218,6 +1219,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkI
 
 static VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks* alloc) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.DestroyImageView(device, view, alloc);  // not the compositor: nothing to track
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     dv->shadow_views.erase(view);
@@ -1228,6 +1230,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView 
 static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* ci,
                                                         const VkAllocationCallbacks* alloc, VkFramebuffer* out) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.CreateFramebuffer(device, ci, alloc, out);  // not the compositor: nothing to track
   VkResult r = dv->d.CreateFramebuffer(device, ci, alloc, out);
   if (r != VK_SUCCESS) return r;
   std::lock_guard<std::mutex> t(dv->track_mtx);
@@ -1244,6 +1247,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const V
 
 static VKAPI_ATTR void VKAPI_CALL DestroyFramebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks* alloc) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.DestroyFramebuffer(device, fb, alloc);  // not the compositor: nothing to track
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     dv->fb_slots.erase(fb);
@@ -1255,6 +1259,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyFramebuffer(VkDevice device, VkFramebuf
 static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* ci,
                                                        const VkAllocationCallbacks* alloc, VkRenderPass* out) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.CreateRenderPass(device, ci, alloc, out);  // not the compositor: nothing to track
   VkResult r = dv->d.CreateRenderPass(device, ci, alloc, out);
   if (r == VK_SUCCESS) {
     std::vector<VkImageLayout> finals(ci->attachmentCount);
@@ -1268,6 +1273,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const Vk
 static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2(VkDevice device, const VkRenderPassCreateInfo2* ci,
                                                         const VkAllocationCallbacks* alloc, VkRenderPass* out) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.CreateRenderPass2(device, ci, alloc, out);  // not the compositor: nothing to track
   VkResult r = dv->d.CreateRenderPass2(device, ci, alloc, out);
   if (r == VK_SUCCESS) {
     std::vector<VkImageLayout> finals(ci->attachmentCount);
@@ -1280,6 +1286,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2(VkDevice device, const V
 
 static VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice device, VkRenderPass rp, const VkAllocationCallbacks* alloc) {
   DeviceData* dv = get_device(key(device));
+  if (!dv->active) return dv->d.DestroyRenderPass(device, rp, alloc);  // not the compositor: nothing to track
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     dv->rp_final.erase(rp);
@@ -1289,6 +1296,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice device, VkRenderPas
 
 static VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo* bi) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.BeginCommandBuffer(cmd, bi);  // not the compositor: nothing to track
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     auto it = dv->cmds.find(cmd);
@@ -1329,6 +1337,7 @@ static void track_render_pass(DeviceData* dv, VkCommandBuffer cmd, const VkRende
 static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info,
                                                      VkSubpassContents contents) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.CmdBeginRenderPass(cmd, info, contents);  // not the compositor: nothing to track
   track_render_pass(dv, cmd, info);
   dv->d.CmdBeginRenderPass(cmd, info, contents);
 }
@@ -1336,12 +1345,14 @@ static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer cmd, const 
 static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass2(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info,
                                                       const VkSubpassBeginInfo* sub) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.CmdBeginRenderPass2(cmd, info, sub);  // not the compositor: nothing to track
   track_render_pass(dv, cmd, info);
   dv->d.CmdBeginRenderPass2(cmd, info, sub);
 }
 
 static VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.CmdBeginRendering(cmd, info);  // not the compositor: nothing to track
   {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     for (uint32_t i = 0; i < info->colorAttachmentCount; ++i) {
@@ -1361,6 +1372,7 @@ static VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cmd, VkPipe
                                                      const VkBufferMemoryBarrier* buf, uint32_t nimg,
                                                      const VkImageMemoryBarrier* img) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.CmdPipelineBarrier(cmd, src, dst, flags, nmem, mem, nbuf, buf, nimg, img);  // not the compositor: nothing to track
   if (nimg) {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     for (uint32_t i = 0; i < nimg; ++i) {
@@ -1373,6 +1385,7 @@ static VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer cmd, VkPipe
 
 static VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* dep) {
   DeviceData* dv = get_device(key(cmd));
+  if (!dv->active) return dv->d.CmdPipelineBarrier2(cmd, dep);  // not the compositor: nothing to track
   if (dep->imageMemoryBarrierCount) {
     std::lock_guard<std::mutex> t(dv->track_mtx);
     for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; ++i) {
@@ -1999,7 +2012,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i
   if (!data) return nullptr;
   PFN_vkVoidFunction next = data->d.GetInstanceProcAddr(instance, name);
   // Device-level functions resolved through the instance must still go through
-  // us on active devices: every hook checks dv->active and passes through.
+  // us on active devices: every hook checks dv->active first and passes straight
+  // through on any other device, tracking nothing.
   if (next)
     if (const Hook* h = find_hook(name)) return h->fn;
   return next;

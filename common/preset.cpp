@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
+#include <fcntl.h>
 
 namespace framefx {
 
@@ -191,13 +192,25 @@ bool read_text_file(const std::string& path, std::string& out) {
 
 bool write_text_file_atomic(const std::string& path, const std::string& text) {
   const std::string tmp = path + ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << text;
-    if (!f.flush()) return false;
+  struct stat st;
+  const bool existed = stat(path.c_str(), &st) == 0;
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return false;
+  if (existed) fchmod(fd, st.st_mode & 0777);  // keep the file's permissions
+  bool ok = true;
+  for (size_t done = 0; ok && done < text.size();) {
+    const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) ok = false;
+    else done += size_t(n);
   }
-  return std::rename(tmp.c_str(), path.c_str()) == 0;
+  // On the disk before the rename: if the battery dies right then, the old file or the
+  // new one is there afterwards, never an empty one.
+  ok = ok && ::fsync(fd) == 0;
+  ok = ::close(fd) == 0 && ok;
+  if (ok && std::rename(tmp.c_str(), path.c_str()) == 0) return true;
+  std::remove(tmp.c_str());
+  return false;
 }
 
 Params make_params(const RuntimeState& s) {

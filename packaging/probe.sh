@@ -32,7 +32,7 @@ else
   grep -E 'vulkan|VkLayer|libGL|libEGL|freedreno|turnip|adreno|kgsl' "/proc/$pid/maps" 2>/dev/null |
     awk '{print $6}' | sort -u
   echo "-- DRM/GPU file descriptors"
-  ls -l "/proc/$pid/fd" 2>/dev/null | grep -E 'dri|drm|kgsl' | awk '{print $NF}' | sort | uniq -c
+  for fd in "/proc/$pid/fd"/*; do readlink "$fd"; done 2>/dev/null | grep -E 'dri|drm|kgsl' | sort | uniq -c
 fi
 
 section "implicit Vulkan layers"
