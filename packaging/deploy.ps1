@@ -66,12 +66,33 @@ function Invoke-Remote([string]$Command, [string]$StdinFile = '') {
 function Get-Package {
   $dist = Join-Path $root 'dist'
   $out = Join-Path $dist $asset
-  $url = "https://github.com/$Repo/releases/latest/download/$asset"
-  Write-Host "Downloading the newest release..."
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  # The newest release's tag, from where releases/latest redirects, so the package and its
+  # .sha256 both come from that one release (".../latest/download/..." can still answer 404
+  # for a minute after a release is published, or switch releases between the two files).
+  $tag = ''
+  try {
+    $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = 'deploy.ps1'
+    $resp = $req.GetResponse()
+    $loc = $resp.Headers['Location']
+    $resp.Close()
+    if ($loc -match '/releases/tag/([^/?#]+)$') { $tag = $Matches[1] }
+  } catch { }
+  if ($tag) { $url = "https://github.com/$Repo/releases/download/$tag/$asset" }
+  else { $url = "https://github.com/$Repo/releases/latest/download/$asset" }
+  Write-Host "Downloading the newest release $tag..."
   try {
     New-Item -ItemType Directory -Force $dist | Out-Null
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$out.tmp"
+    for ($try = 1; $true; $try++) {
+      try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$out.tmp"; break }
+      catch {
+        if ($try -ge 3) { throw }
+        Write-Host "  The download failed ($($_.Exception.Message)); trying again in 10 s..."
+        Start-Sleep -Seconds 10
+      }
+    }
     $sum = (Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256").Content
     if ($sum -is [byte[]]) { $sum = [Text.Encoding]::ASCII.GetString($sum) }
     $expected = ($sum -split '\s+')[0].ToLower()
@@ -83,7 +104,13 @@ function Get-Package {
     Write-Host "Could not get the release ($($_.Exception.Message)); using the local package if there is one."
   }
   Remove-Item "$out.tmp" -ErrorAction SilentlyContinue
-  if (Test-Path $out) { return $out }
+  if (Test-Path $out) {
+    # Said loudly: an older package left in dist\ must not pass for the newest release.
+    $v = '?'
+    try { $v = (& "$env:SystemRoot\System32\tar.exe" -xzOf $out "$App/VERSION" 2>$null | Select-Object -First 1) } catch { }
+    Write-Warning "Installing the package already in dist\ (version $v), NOT the newest release."
+    return $out
+  }
   throw "No package found. Build one (see README) or put $asset into dist\."
 }
 

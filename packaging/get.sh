@@ -10,9 +10,25 @@ NAME="framefx"
 ASSET="$NAME-aarch64.tar.gz"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-echo "Downloading the newest $NAME release..."
-curl -fsSL "https://github.com/$REPO/releases/latest/download/$ASSET" -o "$tmp/$ASSET"
-curl -fsSL "https://github.com/$REPO/releases/latest/download/$ASSET.sha256" -o "$tmp/$ASSET.sha256"
+# The newest release's tag, from where releases/latest redirects: the package and its .sha256
+# then come from that one release (".../latest/download/..." can still answer 404 for a
+# minute after a release is published). A retry covers that minute too.
+url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)"
+case "$url" in
+  */releases/tag/*) base="https://github.com/$REPO/releases/download/${url##*/releases/tag/}" ;;
+  *) base="https://github.com/$REPO/releases/latest/download" ;;
+esac
+echo "Downloading the newest $NAME release ${url##*/releases/tag/}..."
+fetch() {
+  local i
+  for i in 1 2 3 4 5; do
+    curl -fsSL "$base/$1" -o "$tmp/$1" && return 0
+    [ "$i" = 5 ] || { echo "Download failed; trying again in 10 s..." >&2; sleep 10; }
+  done
+  return 1
+}
+fetch "$ASSET"
+fetch "$ASSET.sha256"
 ( cd "$tmp" && sha256sum -c --quiet "$ASSET.sha256" ) || { echo "The download is damaged (checksum mismatch)." >&2; exit 1; }
 mkdir "$tmp/pkg"
 tar -xzf "$tmp/$ASSET" -C "$tmp/pkg"

@@ -43,7 +43,18 @@ progress() {
   [ "$mode" = "install" ] || return 0
   mkdir -p "$RUN" && printf '%s\n' "$*" >"$PROGRESS.tmp" && mv -f "$PROGRESS.tmp" "$PROGRESS"
 }
-fail() { progress "failed $1"; out false false "" "$1"; exit 1; }
+# Opens the window again, unless one is open. setsid -f: this script does not wait for it,
+# and the window does not live on in this updater's scope after the updater ends.
+panel_open() { [ -e "$RUN/panel.lock" ] && ! flock -n "$RUN/panel.lock" true 2>/dev/null; }
+reopen() {
+  [ -n "$restart" ] && [ -x "$restart" ] || return 0
+  sleep 0.3
+  panel_open || setsid -f "$restart" >/dev/null 2>&1 </dev/null || true
+}
+stopped=0
+# After the window was closed for the install, a failure opens it again (the old version is
+# still in place, or the new one if only the last steps failed), so it can show what went wrong.
+fail() { progress "failed $1"; [ "$stopped" = 1 ] && reopen; out false false "" "$1"; exit 1; }
 
 [ -n "$repo" ] || fail "This build does not know its repository"
 command -v curl >/dev/null || fail "curl is not installed"
@@ -110,6 +121,7 @@ tar -xzf "$tmp/$asset" -C "$tmp/pkg" || fail "Cannot unpack $asset"
 progress "installing"
 sleep 0.5  # the window shows it before it closes
 if [ -n "$stop" ]; then
+  stopped=1
   pkill -TERM -x "$stop" 2>/dev/null || true
   for _ in $(seq 1 50); do pgrep -x "$stop" >/dev/null || break; sleep 0.1; done
 fi
@@ -119,11 +131,7 @@ fi
 # Open the window again right away. With "Start with the headset" the app's
 # autostart service (started again by install.sh) would open it too, but only
 # after giving the dashboard a few seconds; it leaves an open window alone.
-panel_open() { [ -e "$RUN/panel.lock" ] && ! flock -n "$RUN/panel.lock" true 2>/dev/null; }
-if [ -n "$restart" ] && [ -x "$restart" ]; then
-  sleep 0.3
-  panel_open || setsid "$restart" >/dev/null 2>&1 </dev/null &
-fi
+reopen
 progress "done"
 current="$latest"
 out true false "$latest" ""
