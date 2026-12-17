@@ -130,7 +130,7 @@ No root: the read-only system partition is never touched. Uninstalling removes a
 | `common/` | core: settings, presets, shared memory |
 | `layer/`, `shaders/` | the Vulkan layer |
 | `panel/` | the window, autostart and the API (`cli.cpp`) |
-| `tools/` | `make_icon.py`: the icon, in one style with FrameAwake's, FrameFX's and FrameHands' |
+| `tools/` | `make_icon.py`: the icon, in one style with the other Frame apps' |
 | `packaging/` | `get.sh`, `install.sh`, `uninstall.sh`, `update.sh`, `package.sh`, `deploy.ps1`, `build.ps1` |
 | `presets/` | built-in presets |
 | `tests/` | unit tests |
@@ -147,7 +147,18 @@ Local builds:
 - `packaging\deploy.ps1 -FromSource` builds this checkout on the headset, installs it and deletes the sources and
   the build (in `~/.cache`) afterwards, also when the build fails.
 
-The scripts in `packaging/` are the same in FrameAwake and FrameFX apart from the app's names and the part of
-`install.sh` marked as the app's own.
+The scripts in `packaging/` are the same in FrameAwake, FrameFan, FrameFX and FrameHands apart from the app's names and
+the part of `install.sh` marked as the app's own.
 
 `framefx-panel --snapshot out.png [page]` renders the window without a display.
+
+## The Frame apps
+
+| App | What it does |
+|---|---|
+| [FrameAwake](https://github.com/HresTonoseZ/software-vr-frame-awake) | Keeps the headset awake when you take it off |
+| [FrameFan](https://github.com/HresTonoseZ/software-vr-frame-fan) | Runs the fan your way, never below a safety floor |
+| [FrameFX](https://github.com/HresTonoseZ/software-vr-frame-fx) | Sharpness, colour and levels for the whole image |
+| [FrameHands](https://github.com/HresTonoseZ/software-vr-frame-hands) | Hand tracking with the headset's own cameras |
+
+The same window, install, updates and JSON API in all four.

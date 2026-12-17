@@ -22,7 +22,7 @@
 # "framefx" for files, folders, commands and services.
 # No root, the read-only system partition is never touched.
 #
-# This file is the same in FrameAwake and FrameFX except for the part marked
+# This file is the same in FrameAwake, FrameFan, FrameFX and FrameHands except for the part marked
 # "FrameFX only" below.
 set -euo pipefail
 
@@ -144,7 +144,7 @@ app_option() {
 
 UNINSTALL_NOTE="Restart SteamVR."
 INSTALL_NOTE="Restart SteamVR to load the new layer."
-# ------------------------------------------------------ end of FrameFX only --
+# ------------------------------------------------------- end of FrameFX only --
 
 say() { echo "$*"; }
 notify() { command -v notify-send >/dev/null && notify-send -i dialog-information "$NAME" "$1" 2>/dev/null || true; }

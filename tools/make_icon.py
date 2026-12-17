@@ -1,15 +1,15 @@
-"""Draws panel/icon.png: FrameAwake's, FrameFX's and FrameHands' icons in one style (the dark rounded tile, blue
-strokes of one weight, white accents). The same file in all three repositories.
+"""Draws panel/icon.png: FrameAwake's, FrameFX's, FrameHands' and FrameFan's icons in one style (the dark rounded
+tile, blue strokes of one weight, white accents). The same file in all four repositories.
 
-  python tools/make_icon.py awake|fx|hands panel/icon.png    one 256x256 RGBA icon
-  python tools/make_icon.py preview OUT.png                  all three side by side
+  python tools/make_icon.py awake|fx|hands|fan panel/icon.png    one 256x256 RGBA icon
+  python tools/make_icon.py preview OUT.png                      all four side by side
 No dependencies.
 """
 import math, struct, sys, zlib
 
 N, SS = 256, 4
 BG, ACC, WHITE = (23, 25, 30), (26, 159, 255), (240, 244, 248)
-STROKE = 6.5  # half the line width, the same in all three
+STROKE = 6.5  # half the line width, the same in all four
 
 
 def seg_d(x, y, ax, ay, bx, by):
@@ -68,6 +68,32 @@ def hands(x, y):
     return None
 
 
+# FrameFan: a fan seen from the front, four curved blue blades in a blue ring, a white hub.
+def _blade(k):
+    pts = []
+    for i in range(13):
+        u = i / 12.0
+        r = 24 + 40 * u
+        a = math.radians(k * 90 - 20 + 62 * u - 14 * u * u)
+        pts.append((128 + r * math.cos(a), 128 + r * math.sin(a)))
+    return pts
+
+
+BLADES = [_blade(k) for k in range(4)]
+
+
+def fan(x, y):
+    d = math.hypot(x - 128, y - 128)
+    if d <= 15: return WHITE
+    if abs(d - 80) <= STROKE: return ACC
+    for pts in BLADES:
+        for i in range(len(pts) - 1):
+            u = (i + 0.5) / (len(pts) - 1)
+            w = STROKE * (0.9 + 1.1 * math.sin(math.pi * u))  # wider in the middle of the blade
+            if seg_d(x, y, *pts[i], *pts[i + 1]) <= w: return ACC
+    return None
+
+
 def draw(fn, bg_out=None):
     rows = []
     for py in range(N):
@@ -98,13 +124,13 @@ def write(path, img, ct):
                            + ch(b'IDAT', zlib.compress(raw, 9)) + ch(b'IEND', b''))
 
 
-FNS = {'awake': awake, 'fx': fx, 'hands': hands}
+FNS = {'awake': awake, 'fx': fx, 'hands': hands, 'fan': fan}
 if sys.argv[1] == 'preview':
     out = []
     for bg in ((40, 42, 48), (232, 232, 232)):
-        ims = [draw(f, bg) for f in (awake, fx, hands)]
+        ims = [draw(f, bg) for f in (awake, fx, hands, fan)]
         gap = [bg] * 24
-        out += [sum((im[y] + gap for im in ims), gap[:]) for y in range(N)] + [[bg] * (3 * N + 96)] * 24
+        out += [sum((im[y] + gap for im in ims), gap[:]) for y in range(N)] + [[bg] * (4 * N + 120)] * 24
     write(sys.argv[2], out, 2)
 else:
     write(sys.argv[2], draw(FNS[sys.argv[1]]), 6)

@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
   Installs, updates, rolls back or removes the app on the Steam Frame over SSH
-  (used by Install.bat / Uninstall.bat). The same file in FrameAwake and FrameFX
-  except for the three lines after param().
+  (used by Install.bat / Uninstall.bat). The same file in FrameAwake, FrameFan, FrameFX
+  and FrameHands except for the three lines after param().
 
 .DESCRIPTION
   Install: takes the newest release package (checked against its .sha256), or
@@ -15,6 +15,8 @@
   -Rollback: goes back to the version before the last update.
   -Uninstall: removes the app and everything it created.
   -Probe: read-only diagnostics (when the app has packaging\probe.sh).
+  An app with a part that runs as root (FrameFan's fan service, root/install-root.sh)
+  installs or removes it with sudo afterwards, in a terminal so sudo can ask the password.
 
 .EXAMPLE
   .\packaging\deploy.ps1                         # asks for the headset address
@@ -52,8 +54,9 @@ $target = "$User@$FrameHost"
 # Runs ssh with an optional file as its stdin. The file is attached with cmd's
 # `<` redirection: Windows OpenSSH corrupts binary data written to a stdin pipe.
 # `$Command` must not contain double quotes.
-function Invoke-Remote([string]$Command, [string]$StdinFile = '') {
-  $ssh = "ssh -o ConnectTimeout=15 $target `"$Command`""
+function Invoke-Remote([string]$Command, [string]$StdinFile = '', [switch]$Tty) {
+  $t = if ($Tty) { '-t ' } else { '' }
+  $ssh = "ssh $t-o ConnectTimeout=15 $target `"$Command`""
   if ($StdinFile) { $ssh += " < `"$StdinFile`"" }
   $psi = New-Object System.Diagnostics.ProcessStartInfo 'cmd.exe', "/d /s /c `"$ssh`""
   $psi.UseShellExecute = $false
@@ -126,9 +129,32 @@ if ($Probe) {
   exit (Invoke-Remote 'bash -s' $script)
 }
 
+# The part that runs as root, if the app has one (FrameFan's fan service: root/install-root.sh in the
+# sources Install.bat runs from). It is installed or updated with sudo when it is missing or not the one in the
+# installed package; one more ssh connection, in a terminal so that sudo can ask the headset password.
+# Apps without one make no extra connection.
+$hasRoot = Test-Path (Join-Path $root 'root/install-root.sh')
+function Install-RootPart {
+  if (-not $hasRoot) { return 0 }
+  $d = "~/.local/share/$App/app"
+  Write-Host ""
+  Write-Host "$Name's root part: if it is missing or older, sudo asks the headset password (the one set in Developer Mode)."
+  Write-Host "Never set one? On the headset, open Konsole and run passwd, then run this again."
+  $rc = Invoke-Remote ("[ -f $d/root/install-root.sh ] || exit 0; " +
+                       "if $d/$App install-service 2>/dev/null | grep -q 'current.:true'; then echo The root part is up to date.; exit 0; fi; " +
+                       "sudo bash $d/root/install-root.sh") -Tty
+  if ($rc -ne 0) { Write-Host "The root part was not installed; $Name tells you in its window how to do it later." }
+  return $rc
+}
+
 if ($Uninstall) {
   Write-Host "Removing $Name from $target ..."
-  exit (Invoke-Remote ($installed + 'bash $f --uninstall'))
+  $rc = Invoke-Remote ($installed + 'bash $f --uninstall')
+  if ($rc -eq 0 -and $hasRoot) {
+    Write-Host "Removing $Name's root part (sudo: the headset password; Ctrl+C lets it remove itself within a minute) ..."
+    Invoke-Remote "[ -e /etc/$App/uninstall-root.sh ] || exit 0; sudo bash /etc/$App/uninstall-root.sh" -Tty | Out-Null
+  }
+  exit $rc
 }
 
 if ($Rollback) {
@@ -156,6 +182,7 @@ if ($FromSource) {
   } finally {
     Remove-Item $tmp -ErrorAction SilentlyContinue
   }
+  if ($rc -eq 0) { Install-RootPart | Out-Null }
   exit $rc
 }
 
@@ -164,4 +191,6 @@ Write-Host "Installing $(Split-Path -Leaf $Package) on $target ..."
 # Unpacked straight from stdin into /tmp (RAM) and deleted afterwards.
 $cmd = "rm -rf /tmp/$App-pkg && mkdir -p /tmp/$App-pkg && tar -xzf - -C /tmp/$App-pkg && " +
        "bash /tmp/$App-pkg/$App/install.sh; rc=`$?; rm -rf /tmp/$App-pkg; exit `$rc"
-exit (Invoke-Remote $cmd $Package)
+$rc = Invoke-Remote $cmd $Package
+if ($rc -eq 0) { Install-RootPart | Out-Null }
+exit $rc
