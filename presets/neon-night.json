@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "Neon night",
-  "description": "Cyberpunk: magenta and cyan, deep blacks, strong sharpening.",
+  "description": "Neon sci-fi: magenta and cyan, deep blacks, strong sharpening.",
   "sharpen": { "strength": 1.6, "center_weight": 0.35, "anti_halo": 0.75 },
   "levels": { "black": 0.02, "white": 0.98, "gamma": 1.05 },
   "color": { "exposure": 0, "contrast": 0.28, "saturation": 0.2, "vibrance": 0.3, "temperature": -0.2, "tint": 0.15, "blue_filter": 0 },

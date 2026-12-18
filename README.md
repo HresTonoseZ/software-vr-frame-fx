@@ -2,6 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/HresTonoseZ/software-vr-frame-fx)](https://github.com/HresTonoseZ/software-vr-frame-fx/releases/latest)
 [![Build](https://github.com/HresTonoseZ/software-vr-frame-fx/actions/workflows/build.yml/badge.svg)](https://github.com/HresTonoseZ/software-vr-frame-fx/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Sharpness, colour and levels for the whole **Steam Frame** image.
 
@@ -163,3 +164,12 @@ the part of `install.sh` marked as the app's own.
 | [FrameHands](https://github.com/HresTonoseZ/software-vr-frame-hands) | Hand tracking with the headset's own cameras |
 
 The same window, install, updates and JSON API in all four.
+
+## License
+
+[MIT](LICENSE) © HresTonoseZ. FrameFX is an independent project, not made or endorsed by Valve. Steam, SteamVR and
+Steam Frame are trademarks of Valve Corporation.
+
+Built with [Dear ImGui](https://github.com/ocornut/imgui) (MIT), [nlohmann/json](https://github.com/nlohmann/json)
+(MIT), [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0) and the
+[OpenVR](https://github.com/ValveSoftware/openvr) header (BSD-3-Clause); all are downloaded at build time.
