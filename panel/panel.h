@@ -56,9 +56,7 @@ class Panel {
     framefx::Preset preset;
     std::string path;
     bool user = false;
-    bool game = false;  // built-in game preset (presets/game-*.json), shown in its own section
   };
-  enum class PresetGroup { BuiltIn, Games, User };
   enum class Naming { Idle, SaveNew, Rename };
 
   // Pages.
@@ -69,7 +67,7 @@ class Panel {
   void page_tone();
   void page_developers();
   void page_about();
-  void preset_grid(PresetGroup group);
+  void preset_grid(bool user);
   void preset_actions();
   void naming_dialog();
 

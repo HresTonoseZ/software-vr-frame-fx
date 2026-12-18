@@ -285,7 +285,6 @@ void Panel::reload_presets() {
       PresetEntry e;
       e.path = dirs[pass] + "/" + f;
       e.user = pass == 1;
-      e.game = pass == 0 && f.compare(0, 5, "game-") == 0;
       if (fxp::read_text_file(e.path, text) && fxp::preset_from_json(text, e.preset, nullptr))
         presets_.push_back(std::move(e));
     }
@@ -728,7 +727,7 @@ void Panel::draw_sidebar(float width, float height) {
   advance_to(o.x, o.y + height);
 }
 
-void Panel::preset_grid(PresetGroup group) {
+void Panel::preset_grid(bool user) {
   const float avail = ImGui::GetContentRegionAvail().x;
   const int cols = 3;
   const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, ch = 128.0f;
@@ -736,8 +735,7 @@ void Panel::preset_grid(PresetGroup group) {
   int i = 0;
   const PresetEntry* clicked = nullptr;
   for (const PresetEntry& e : presets_) {
-    const PresetGroup g = e.user ? PresetGroup::User : e.game ? PresetGroup::Games : PresetGroup::BuiltIn;
-    if (g != group) continue;
+    if (e.user != user) continue;
     ImGui::SetCursorScreenPos(ImVec2(start.x + (i % cols) * (cw + gap), start.y + (i / cols) * (ch + gap)));
     if (preset_card(e, e.path == state_.preset_file, cw, ch)) clicked = &e;
     ++i;
@@ -783,16 +781,13 @@ void Panel::page_home() {
                  autostart_))
     set_autostart_async(!autostart_);
   section("Built-in presets");
-  preset_grid(PresetGroup::BuiltIn);
-
-  section("Game presets");
-  preset_grid(PresetGroup::Games);
+  preset_grid(false);
 
   section("My presets");
   if (std::none_of(presets_.begin(), presets_.end(), [](const PresetEntry& e) { return e.user; }))
     note("None yet. Adjust the sliders and press Save as new.");
   else
-    preset_grid(PresetGroup::User);
+    preset_grid(true);
   preset_actions();
 }
 

@@ -16,8 +16,8 @@ with **Start with the headset**, see below).
 - Sharpening up to 3×, debanding and dithering.
 - Exposure, contrast, saturation, vibrance, white balance and a blue-light filter.
 - Levels, and lift / gamma / gain.
-- 12 built-in presets and 12 game presets, each with its own colour grade and sharpening; save, rename and delete
-  your own.
+- 24 built-in presets, among them 12 game looks with their own colour grade and sharpening; save, rename and
+  delete your own.
 - A Steam-style window with large controls and controller haptics. Open it from the **+** menu.
 - **Start with the headset**: the window opens with your settings every time the headset starts.
 - All settings are remembered between restarts.
