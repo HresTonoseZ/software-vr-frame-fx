@@ -278,13 +278,23 @@ void Panel::reload_presets() {
   const std::string dirs[2] = {fxp::program_dir() + "/presets", fxp::user_presets_dir()};
   for (int pass = 0; pass < 2; ++pass) {
     std::vector<std::string> files = list_json(dirs[pass]);
-    if (pass == 0)  // Neutral first among the built-ins
-      std::stable_partition(files.begin(), files.end(), [](const std::string& f) { return f == "neutral.json"; });
+    if (pass == 0) {
+      // Neutral first among the built-ins, Elden Ring first among the games.
+      const auto rank = [](const std::string& f) {
+        if (f == "neutral.json") return 0;
+        if (f == "game-elden-ring.json") return 1;
+        if (f.compare(0, 15, "game-elden-ring") == 0) return 2;
+        return 3;
+      };
+      std::stable_sort(files.begin(), files.end(),
+                       [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
+    }
     for (const std::string& f : files) {
       std::string text;
       PresetEntry e;
       e.path = dirs[pass] + "/" + f;
       e.user = pass == 1;
+      e.game = pass == 0 && f.compare(0, 5, "game-") == 0;
       if (fxp::read_text_file(e.path, text) && fxp::preset_from_json(text, e.preset, nullptr))
         presets_.push_back(std::move(e));
     }
@@ -727,7 +737,7 @@ void Panel::draw_sidebar(float width, float height) {
   advance_to(o.x, o.y + height);
 }
 
-void Panel::preset_grid(bool user) {
+void Panel::preset_grid(PresetGroup group) {
   const float avail = ImGui::GetContentRegionAvail().x;
   const int cols = 3;
   const float gap = 20.0f, cw = (avail - gap * (cols - 1)) / cols, ch = 128.0f;
@@ -735,7 +745,8 @@ void Panel::preset_grid(bool user) {
   int i = 0;
   const PresetEntry* clicked = nullptr;
   for (const PresetEntry& e : presets_) {
-    if (e.user != user) continue;
+    const PresetGroup g = e.user ? PresetGroup::User : e.game ? PresetGroup::Games : PresetGroup::BuiltIn;
+    if (g != group) continue;
     ImGui::SetCursorScreenPos(ImVec2(start.x + (i % cols) * (cw + gap), start.y + (i / cols) * (ch + gap)));
     if (preset_card(e, e.path == state_.preset_file, cw, ch)) clicked = &e;
     ++i;
@@ -781,13 +792,16 @@ void Panel::page_home() {
                  autostart_))
     set_autostart_async(!autostart_);
   section("Built-in presets");
-  preset_grid(false);
+  preset_grid(PresetGroup::BuiltIn);
+
+  section("Game presets");
+  preset_grid(PresetGroup::Games);
 
   section("My presets");
   if (std::none_of(presets_.begin(), presets_.end(), [](const PresetEntry& e) { return e.user; }))
     note("None yet. Adjust the sliders and press Save as new.");
   else
-    preset_grid(true);
+    preset_grid(PresetGroup::User);
   preset_actions();
 }
 

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Elden Ring Dungeons",
+  "description": "Catacombs and caves: brighter shadows, sharp, no banding in the dark.",
+  "sharpen": { "strength": 1, "center_weight": 0.45, "anti_halo": 0.7 },
+  "levels": { "black": 0, "white": 0.97, "gamma": 1.22 },
+  "color": { "exposure": 0.12, "contrast": 0.02, "saturation": 0.02, "vibrance": 0.1, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0.015, 0.015, 0.02], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.6, "dither": 0.7 }
+}

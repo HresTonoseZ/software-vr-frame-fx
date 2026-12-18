@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Competitive",
+  "description": "Shooters: lifted shadows, crisp edges, clear colours to spot enemies.",
+  "sharpen": { "strength": 1.1, "center_weight": 0.3, "anti_halo": 0.6 },
+  "levels": { "black": 0, "white": 0.98, "gamma": 1.18 },
+  "color": { "exposure": 0.05, "contrast": 0.05, "saturation": 0.12, "vibrance": 0.25, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0.01, 0.01, 0.01], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.2, "dither": 0.4 }
+}

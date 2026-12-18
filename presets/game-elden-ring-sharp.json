@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Elden Ring Sharp",
+  "description": "Strong sharpening for distant enemies and grass, halos held back.",
+  "sharpen": { "strength": 1.5, "center_weight": 0.35, "anti_halo": 0.75 },
+  "levels": { "black": 0.012, "white": 0.99, "gamma": 1.03 },
+  "color": { "exposure": 0, "contrast": 0.1, "saturation": 0.03, "vibrance": 0.12, "temperature": 0.02, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.4, "dither": 0.5 }
+}

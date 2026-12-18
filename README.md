@@ -16,7 +16,8 @@ with **Start with the headset**, see below).
 - Sharpening up to 3×, debanding and dithering.
 - Exposure, contrast, saturation, vibrance, white balance and a blue-light filter.
 - Levels, and lift / gamma / gain.
-- 12 built-in presets; save, rename and delete your own.
+- 12 built-in presets and 7 game presets (Elden Ring, Elden Ring Sharp, Elden Ring Dungeons, blurry TAA games,
+  competitive, racing and flight, stylised); save, rename and delete your own.
 - A Steam-style window with large controls and controller haptics. Open it from the **+** menu.
 - **Start with the headset**: the window opens with your settings every time the headset starts.
 - All settings are remembered between restarts.
