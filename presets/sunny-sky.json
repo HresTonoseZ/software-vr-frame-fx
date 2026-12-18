@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Sunny sky",
+  "description": "Racing and flight: blue sky, sharp gauges, clean gradients.",
+  "sharpen": { "strength": 0.9, "center_weight": 0.7, "anti_halo": 0.65 },
+  "levels": { "black": 0.01, "white": 1, "gamma": 1.02 },
+  "color": { "exposure": 0, "contrast": 0.12, "saturation": 0.08, "vibrance": 0.25, "temperature": -0.05, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0, 0, 0], "gamma": [0.99, 1, 1.03], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.6, "dither": 0.6 }
+}

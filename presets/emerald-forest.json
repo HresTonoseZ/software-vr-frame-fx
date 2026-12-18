@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Emerald forest",
+  "description": "Rich greens and earthy tones, maximum foliage detail.",
+  "sharpen": { "strength": 2, "center_weight": 0.4, "anti_halo": 0.85 },
+  "levels": { "black": 0.01, "white": 0.99, "gamma": 1.04 },
+  "color": { "exposure": 0, "contrast": 0.15, "saturation": 0.05, "vibrance": 0.2, "temperature": 0.08, "tint": -0.12, "blue_filter": 0 },
+  "tone": { "lift": [0, 0.008, 0], "gamma": [1, 1.02, 0.99], "gain": [1, 1.01, 0.97] },
+  "deband": { "strength": 0.35, "dither": 0.5 }
+}
