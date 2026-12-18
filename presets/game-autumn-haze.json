@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Autumn haze",
+  "description": "Faded amber film look, gentle sharpening.",
+  "sharpen": { "strength": 0.5, "center_weight": 0.5, "anti_halo": 0.5 },
+  "levels": { "black": 0, "white": 0.98, "gamma": 1.02 },
+  "color": { "exposure": 0, "contrast": 0.08, "saturation": -0.1, "vibrance": 0.1, "temperature": 0.35, "tint": 0.05, "blue_filter": 0 },
+  "tone": { "lift": [0.03, 0.02, 0.005], "gamma": [1.01, 1, 0.97], "gain": [1.01, 0.99, 0.93] },
+  "deband": { "strength": 0.4, "dither": 0.6 }
+}

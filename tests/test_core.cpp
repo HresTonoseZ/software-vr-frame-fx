@@ -127,7 +127,7 @@ static void test_presets_load_and_roundtrip() {
   }
   if (d) closedir(d);
   std::printf("presets checked: %d\n", count);
-  CHECK(count >= 19);
+  CHECK(count >= 24);
 
   Preset clamped;
   CHECK(preset_from_json(R"({"sharpen":{"strength":5},"levels":{"white":0.1}})", clamped, nullptr));

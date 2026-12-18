@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Grim and gritty",
+  "description": "Cold, muted, hard contrast. Strong sharpening.",
+  "sharpen": { "strength": 1.4, "center_weight": 0.35, "anti_halo": 0.75 },
+  "levels": { "black": 0.02, "white": 0.98, "gamma": 0.97 },
+  "color": { "exposure": 0, "contrast": 0.3, "saturation": -0.35, "vibrance": 0.05, "temperature": -0.15, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [-0.01, 0, 0.012], "gamma": [1, 1, 1.02], "gain": [1, 1, 1.02] },
+  "deband": { "strength": 0.4, "dither": 0.5 }
+}

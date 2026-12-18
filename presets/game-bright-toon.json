@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Bright toon",
+  "description": "Cel-shaded and anime games: clean lines, candy colour.",
+  "sharpen": { "strength": 0.7, "center_weight": 0.4, "anti_halo": 0.8 },
+  "levels": { "black": 0.01, "white": 0.99, "gamma": 1.04 },
+  "color": { "exposure": 0.05, "contrast": 0.1, "saturation": 0.15, "vibrance": 0.35, "temperature": 0, "tint": 0.05, "blue_filter": 0 },
+  "tone": { "lift": [0.01, 0.005, 0.015], "gamma": [1, 1, 1], "gain": [1, 1, 1] },
+  "deband": { "strength": 0.45, "dither": 0.5 }
+}

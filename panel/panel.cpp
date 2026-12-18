@@ -278,17 +278,8 @@ void Panel::reload_presets() {
   const std::string dirs[2] = {fxp::program_dir() + "/presets", fxp::user_presets_dir()};
   for (int pass = 0; pass < 2; ++pass) {
     std::vector<std::string> files = list_json(dirs[pass]);
-    if (pass == 0) {
-      // Neutral first among the built-ins, Elden Ring first among the games.
-      const auto rank = [](const std::string& f) {
-        if (f == "neutral.json") return 0;
-        if (f == "game-elden-ring.json") return 1;
-        if (f.compare(0, 15, "game-elden-ring") == 0) return 2;
-        return 3;
-      };
-      std::stable_sort(files.begin(), files.end(),
-                       [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
-    }
+    if (pass == 0)  // Neutral first among the built-ins
+      std::stable_partition(files.begin(), files.end(), [](const std::string& f) { return f == "neutral.json"; });
     for (const std::string& f : files) {
       std::string text;
       PresetEntry e;

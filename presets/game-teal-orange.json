@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Teal and orange",
+  "description": "Blockbuster grade: teal shadows, warm skin and lights.",
+  "sharpen": { "strength": 1.2, "center_weight": 0.4, "anti_halo": 0.65 },
+  "levels": { "black": 0.008, "white": 1, "gamma": 1 },
+  "color": { "exposure": 0, "contrast": 0.18, "saturation": 0.05, "vibrance": 0.15, "temperature": 0.05, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [-0.015, 0.01, 0.025], "gamma": [1, 1, 1], "gain": [1.04, 1, 0.94] },
+  "deband": { "strength": 0.3, "dither": 0.45 }
+}

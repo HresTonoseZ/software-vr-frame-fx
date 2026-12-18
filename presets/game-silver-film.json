@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Silver film",
+  "description": "Bleach bypass: silvery, low colour, deep blacks.",
+  "sharpen": { "strength": 0.9, "center_weight": 0.45, "anti_halo": 0.6 },
+  "levels": { "black": 0.02, "white": 0.98, "gamma": 1 },
+  "color": { "exposure": 0, "contrast": 0.5, "saturation": -0.45, "vibrance": 0, "temperature": 0, "tint": 0, "blue_filter": 0 },
+  "tone": { "lift": [0, 0, 0], "gamma": [1, 1, 1], "gain": [1.01, 1, 0.98] },
+  "deband": { "strength": 0.3, "dither": 0.5 }
+}
